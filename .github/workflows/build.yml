@@ -1,7 +1,7 @@
 name: Build
 on: [push, workflow_dispatch]
 jobs:
-  graphics-test-apk:
+  shader-test-apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +51,7 @@ jobs:
               <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
               <AndroidJavaSource Remove="java/*.java" />
               <AndroidJavaSource Include="java/*.java" Bind="false" />
+              <AndroidAsset Include="../Barotrauma/BarotraumaClient/Content/Effects/*_opengl.xnb" Link="Effects/%(Filename)%(Extension)" />
               <ProjectReference Include="../Libraries/MonoGame.Framework/Src/MonoGame.Framework/MonoGame.Framework.Linux.NetStandard.csproj" />
             </ItemGroup>
           </Project>
@@ -89,6 +90,7 @@ jobs:
               public override void OnCreate()
               {
                   base.OnCreate();
+                  AssetContent.Open = path => Assets.Open(path);
                   set_main(&Run);
               }
 
@@ -114,63 +116,76 @@ jobs:
 
           cat > app/TestGame.cs <<'END'
           using System;
+          using System.IO;
+          using System.Runtime.InteropServices;
+          using System.Text;
           using Microsoft.Xna.Framework;
+          using Microsoft.Xna.Framework.Content;
           using Microsoft.Xna.Framework.Graphics;
-          using Microsoft.Xna.Framework.Input;
 
           namespace BaroTest;
 
+          public class AssetContent : ContentManager
+          {
+              public static Func<string, Stream> Open;
+              public AssetContent(IServiceProvider services) : base(services) { }
+              protected override Stream OpenStream(string name) => Open(name + ".xnb");
+          }
+
           public class TestGame : Game
           {
+              [DllImport("SDL2")] static extern int SDL_ShowSimpleMessageBox(uint flags, string title, string message, IntPtr window);
+
+              static readonly string[] Names = { "blueprintshader", "blurshader", "damageshader", "deformshader", "gradientshader",
+                  "grainshader", "losshader", "monochromeshader", "postprocess", "solidcolor", "thresholdtint", "watershader", "wearableclip" };
+
               readonly GraphicsDeviceManager graphics;
-              SpriteBatch batch;
-              Texture2D checker;
-              RenderTarget2D target;
-              float angle;
 
               public TestGame() { graphics = new GraphicsDeviceManager(this); }
 
-              protected override void Initialize()
-              {
-                  var mode = GraphicsAdapter.DefaultAdapter.CurrentDisplayMode;
-                  graphics.PreferredBackBufferWidth = mode.Width;
-                  graphics.PreferredBackBufferHeight = mode.Height;
-                  graphics.HardwareModeSwitch = false;
-                  graphics.IsFullScreen = true;
-                  graphics.ApplyChanges();
-                  base.Initialize();
-              }
-
-              protected override void LoadContent()
-              {
-                  batch = new SpriteBatch(GraphicsDevice);
-                  checker = new Texture2D(GraphicsDevice, 64, 64);
-                  var pixels = new Color[64 * 64];
-                  for (int i = 0; i < pixels.Length; i++)
-                      pixels[i] = (i % 64 / 16 + i / 64 / 16) % 2 == 0 ? Color.Orange : Color.White;
-                  checker.SetData(pixels);
-                  target = new RenderTarget2D(GraphicsDevice, 128, 128);
-              }
-
               protected override void Draw(GameTime time)
               {
-                  angle += 0.02f;
-                  GraphicsDevice.SetRenderTarget(target);
-                  GraphicsDevice.Clear(Color.DarkGreen);
-                  batch.Begin();
-                  batch.Draw(checker, new Vector2(32, 32), Color.White);
-                  batch.End();
+                  var batch = new SpriteBatch(GraphicsDevice);
+                  var white = new Texture2D(GraphicsDevice, 1, 1);
+                  white.SetData(new[] { Color.White });
+                  var content = new AssetContent(Services);
+                  var log = new StringWriter();
+                  Console.SetOut(log);
+                  var report = new StringBuilder();
+                  int passed = 0;
 
-                  GraphicsDevice.SetRenderTarget(null);
-                  GraphicsDevice.Clear(new Color(10, 30, 60));
-                  var mouse = Mouse.GetState();
-                  var at = mouse.LeftButton == ButtonState.Pressed
-                      ? new Vector2(mouse.X, mouse.Y)
-                      : new Vector2(GraphicsDevice.Viewport.Width / 2, GraphicsDevice.Viewport.Height / 2);
-                  batch.Begin();
-                  batch.Draw(checker, at, null, Color.White, angle, new Vector2(32, 32), 5f, SpriteEffects.None, 0f);
-                  batch.Draw(target, new Vector2(40, 40), Color.White);
-                  batch.End();
+                  foreach (var name in Names)
+                  {
+                      log.GetStringBuilder().Clear();
+                      string step = "load";
+                      try
+                      {
+                          var effect = content.Load<Effect>("Effects/" + name + "_opengl");
+                          foreach (var technique in effect.Techniques)
+                              foreach (var pass in technique.Passes)
+                              {
+                                  step = technique.Name + "/" + pass.Name;
+                                  effect.CurrentTechnique = technique;
+                                  batch.Begin(SpriteSortMode.Immediate);
+                                  pass.Apply();
+                                  batch.Draw(white, new Rectangle(0, 0, 64, 64), Color.White);
+                                  batch.End();
+                              }
+                          passed++;
+                          report.AppendLine("OK   " + name);
+                      }
+                      catch (Exception e)
+                      {
+                          var detail = log.ToString().Trim();
+                          if (detail.Length > 200) detail = detail.Substring(0, 200);
+                          report.AppendLine("FAIL " + name + " (" + step + "): " + e.GetType().Name + ": " + e.Message + " " + detail);
+                          try { batch.End(); } catch { }
+                      }
+                  }
+
+                  var text = passed + " of " + Names.Length + " passed\n" + report;
+                  SDL_ShowSimpleMessageBox(0x40, "Shader test", text, IntPtr.Zero);
+                  Exit();
               }
           }
           END
@@ -186,5 +201,5 @@ jobs:
       - run: dotnet build app -c Release
       - uses: actions/upload-artifact@v4
         with:
-          name: graphics-test-apk
+          name: shader-test-apk
           path: app/bin/Release/**/*-Signed.apk
