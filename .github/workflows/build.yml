@@ -136,7 +136,7 @@ jobs:
           cp sdl-build/libSDL2.so app/libs/arm64-v8a/
           $NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang \
             -shared -fPIC main.c -o app/libs/arm64-v8a/libmain.so
-      - run: dotnet build app -c Release
+      - run: dotnet build app -c Release -m:1
       - uses: actions/upload-artifact@v4
         with:
           name: game-code-apk
