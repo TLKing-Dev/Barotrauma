@@ -1,15 +1,30 @@
 name: Build
 on: [push, workflow_dispatch]
 jobs:
-  sdl-test-apk:
+  graphics-test-apk:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
       - run: dotnet workload install android
       - name: Get SDL2
         run: git clone --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL.git
+      - name: Patch MonoGame for Android
+        run: |
+          cat > patch.py <<'END'
+          import re,glob
+          R='Libraries/MonoGame.Framework/Src/MonoGame.Framework/'
+          def sub(f,a,b):
+              p=R+f; s=open(p,'rb').read(); assert a.encode() in s,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
+          sub('MonoGame.Framework.Linux.NetStandard.csproj','DESKTOPGL;','DESKTOPGL;GLES;')
+          sub('Utilities/FuncLoader.Desktop.cs','libdl.so.2','libdl.so')
+          sub('SDL/SDL2.cs','LoadLibrary("libSDL2-2.0.so.0")','LoadLibrary("libSDL2.so")')
+          sub('SDL/SDL2.cs','Path.GetDirectoryName(typeof(Sdl).Assembly.Location);','Path.GetDirectoryName(typeof(Sdl).Assembly.Location) ?? "";')
+          sub('Graphics/OpenGL.SDL.cs','BoundApi = RenderApi.GL;','BoundApi = RenderApi.ES;')
+          END
+          python3 patch.py
       - name: Write app files
         run: |
           mkdir -p app/libs/arm64-v8a app/java
@@ -35,6 +50,7 @@ jobs:
               <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
               <AndroidJavaSource Remove="java/*.java" />
               <AndroidJavaSource Include="java/*.java" Bind="false" />
+              <ProjectReference Include="../Libraries/MonoGame.Framework/Src/MonoGame.Framework/MonoGame.Framework.Linux.NetStandard.csproj" />
             </ItemGroup>
           </Project>
           END
@@ -75,43 +91,85 @@ jobs:
                   set_main(&Run);
               }
 
-              [StructLayout(LayoutKind.Sequential)]
-              struct Rect { public int X, Y, W, H; }
-
               [DllImport("main")] static extern void set_main(delegate* unmanaged<void> f);
-              [DllImport("SDL2")] static extern int SDL_Init(uint flags);
-              [DllImport("SDL2")] static extern IntPtr SDL_CreateWindow(string title, int x, int y, int w, int h, uint flags);
-              [DllImport("SDL2")] static extern IntPtr SDL_CreateRenderer(IntPtr window, int index, uint flags);
-              [DllImport("SDL2")] static extern int SDL_PollEvent(byte* e);
-              [DllImport("SDL2")] static extern uint SDL_GetMouseState(out int x, out int y);
-              [DllImport("SDL2")] static extern int SDL_SetRenderDrawColor(IntPtr r, byte red, byte g, byte b, byte a);
-              [DllImport("SDL2")] static extern int SDL_RenderClear(IntPtr r);
-              [DllImport("SDL2")] static extern int SDL_RenderFillRect(IntPtr r, ref Rect rect);
-              [DllImport("SDL2")] static extern void SDL_RenderPresent(IntPtr r);
+              [DllImport("SDL2")] static extern int SDL_ShowSimpleMessageBox(uint flags, string title, string message, IntPtr window);
 
               [UnmanagedCallersOnly]
               static void Run()
               {
-                  SDL_Init(0x20); // video
-                  IntPtr window = SDL_CreateWindow("Baro Test", 0, 0, 1280, 720, 0x1);
-                  IntPtr renderer = SDL_CreateRenderer(window, -1, 0);
-                  var box = new Rect { X = 200, Y = 200, W = 200, H = 200 };
-                  byte* e = stackalloc byte[64];
-                  while (true)
+                  try
                   {
-                      while (SDL_PollEvent(e) != 0)
-                          if (*(uint*)e == 0x100) return; // quit
-
-                      bool touching = (SDL_GetMouseState(out int x, out int y) & 1) != 0;
-                      if (touching) { box.X = x - 100; box.Y = y - 100; }
-
-                      SDL_SetRenderDrawColor(renderer, 10, 30, 60, 255);
-                      SDL_RenderClear(renderer);
-                      SDL_SetRenderDrawColor(renderer, 255, (byte)(touching ? 80 : 180), 0, 255);
-                      SDL_RenderFillRect(renderer, ref box);
-                      SDL_RenderPresent(renderer);
-                      System.Threading.Thread.Sleep(16);
+                      using var game = new TestGame();
+                      game.Run();
                   }
+                  catch (Exception e)
+                  {
+                      Android.Util.Log.Error("BaroTest", e.ToString());
+                      SDL_ShowSimpleMessageBox(0x10, "Baro Test error", e.ToString(), IntPtr.Zero);
+                  }
+              }
+          }
+          END
+
+          cat > app/TestGame.cs <<'END'
+          using System;
+          using Microsoft.Xna.Framework;
+          using Microsoft.Xna.Framework.Graphics;
+          using Microsoft.Xna.Framework.Input;
+
+          namespace BaroTest;
+
+          public class TestGame : Game
+          {
+              readonly GraphicsDeviceManager graphics;
+              SpriteBatch batch;
+              Texture2D checker;
+              RenderTarget2D target;
+              float angle;
+
+              public TestGame() { graphics = new GraphicsDeviceManager(this); }
+
+              protected override void Initialize()
+              {
+                  var mode = GraphicsAdapter.DefaultAdapter.CurrentDisplayMode;
+                  graphics.PreferredBackBufferWidth = mode.Width;
+                  graphics.PreferredBackBufferHeight = mode.Height;
+                  graphics.HardwareModeSwitch = false;
+                  graphics.IsFullScreen = true;
+                  graphics.ApplyChanges();
+                  base.Initialize();
+              }
+
+              protected override void LoadContent()
+              {
+                  batch = new SpriteBatch(GraphicsDevice);
+                  checker = new Texture2D(GraphicsDevice, 64, 64);
+                  var pixels = new Color[64 * 64];
+                  for (int i = 0; i < pixels.Length; i++)
+                      pixels[i] = (i % 64 / 16 + i / 64 / 16) % 2 == 0 ? Color.Orange : Color.White;
+                  checker.SetData(pixels);
+                  target = new RenderTarget2D(GraphicsDevice, 128, 128);
+              }
+
+              protected override void Draw(GameTime time)
+              {
+                  angle += 0.02f;
+                  GraphicsDevice.SetRenderTarget(target);
+                  GraphicsDevice.Clear(Color.DarkGreen);
+                  batch.Begin();
+                  batch.Draw(checker, new Vector2(32, 32), Color.White);
+                  batch.End();
+
+                  GraphicsDevice.SetRenderTarget(null);
+                  GraphicsDevice.Clear(new Color(10, 30, 60));
+                  var mouse = Mouse.GetState();
+                  var at = mouse.LeftButton == ButtonState.Pressed
+                      ? new Vector2(mouse.X, mouse.Y)
+                      : new Vector2(GraphicsDevice.Viewport.Width / 2, GraphicsDevice.Viewport.Height / 2);
+                  batch.Begin();
+                  batch.Draw(checker, at, null, Color.White, angle, new Vector2(32, 32), 5f, SpriteEffects.None, 0f);
+                  batch.Draw(target, new Vector2(40, 40), Color.White);
+                  batch.End();
               }
           }
           END
@@ -127,5 +185,5 @@ jobs:
       - run: dotnet build app -c Release
       - uses: actions/upload-artifact@v4
         with:
-          name: sdl-test-apk
+          name: graphics-test-apk
           path: app/bin/Release/**/*-Signed.apk
