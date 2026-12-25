@@ -1,0 +1,143 @@
+name: Build
+on: [push, workflow_dispatch]
+jobs:
+  game-code-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet workload install android
+      - name: Get SDL2
+        run: git clone --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL.git
+      - name: Patch MonoGame for Android
+        run: |
+          cat > patch.py <<'END'
+          import re,glob
+          R='Libraries/MonoGame.Framework/Src/MonoGame.Framework/'
+          def sub(f,a,b):
+              p=R+f; s=open(p,'rb').read(); assert a.encode() in s,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
+          sub('MonoGame.Framework.Linux.NetStandard.csproj','DESKTOPGL;','DESKTOPGL;GLES;')
+          sub('Utilities/FuncLoader.Desktop.cs','libdl.so.2','libdl.so')
+          sub('SDL/SDL2.cs','LoadLibrary("libSDL2-2.0.so.0")','LoadLibrary("libSDL2.so")')
+          sub('SDL/SDL2.cs','Path.GetDirectoryName(typeof(Sdl).Assembly.Location);','Path.GetDirectoryName(typeof(Sdl).Assembly.Location) ?? "";')
+          sub('Graphics/OpenGL.SDL.cs','BoundApi = RenderApi.GL;','BoundApi = RenderApi.ES;')
+          sub('Graphics/States/RasterizerState.OpenGL.cs','#if WINDOWS || DESKTOPGL','#if (WINDOWS || DESKTOPGL) && !GLES')
+          p='Barotrauma/BarotraumaClient/LinuxClient.csproj'
+          s=open(p,'rb').read()
+          for a,b in [(b'<OutputType>WinExe</OutputType>',b'<OutputType>Library</OutputType>'),
+                      (b'<PlatformTarget>x64</PlatformTarget>',b'<PlatformTarget>AnyCPU</PlatformTarget>'),
+                      (b'<Import Project="../BarotraumaShared/DeployGameAnalytics.props" />',b''),
+                      (b'<Import Project="../BarotraumaShared/BuildDLC.props" />',b'')]:
+              assert a in s,a
+              s=s.replace(a,b)
+          open(p,'wb').write(s)
+          END
+          python3 patch.py
+      - name: Write app files
+        run: |
+          mkdir -p app/libs/arm64-v8a app/java
+          cp SDL/android-project/app/src/main/java/org/libsdl/app/*.java app/java/
+
+          cat > main.c <<'END'
+          static void (*callback)(void);
+          void set_main(void (*f)(void)) { callback = f; }
+          int SDL_main(int argc, char **argv) { if (callback) callback(); return 0; }
+          END
+
+          cat > app/BaroTest.csproj <<'END'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <TargetFramework>net10.0-android</TargetFramework>
+              <OutputType>Exe</OutputType>
+              <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+              <ApplicationId>com.tlking.barotest</ApplicationId>
+              <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+              <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+              <AndroidLinkMode>None</AndroidLinkMode>
+              <RunAOTCompilation>false</RunAOTCompilation>
+            </PropertyGroup>
+            <ItemGroup>
+              <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
+              <AndroidJavaSource Remove="java/*.java" />
+              <AndroidJavaSource Include="java/*.java" Bind="false" />
+              <ProjectReference Include="../Libraries/MonoGame.Framework/Src/MonoGame.Framework/MonoGame.Framework.Linux.NetStandard.csproj" />
+              <ProjectReference Include="../Barotrauma/BarotraumaClient/LinuxClient.csproj" AdditionalProperties="Configuration=Release;Platform=AnyCPU" />
+            </ItemGroup>
+          </Project>
+          END
+
+          cat > app/AndroidManifest.xml <<'END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Baro Test">
+              <activity android:name="org.libsdl.app.SDLActivity" android:exported="true"
+                  android:screenOrientation="sensorLandscape"
+                  android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          END
+
+          cat > app/App.cs <<'END'
+          using System;
+          using System.Runtime.CompilerServices;
+          using System.Runtime.InteropServices;
+          using Android.App;
+          using Android.Runtime;
+
+          namespace BaroTest;
+
+          [Application]
+          public unsafe class App : Application
+          {
+              public App(IntPtr handle, JniHandleOwnership owner) : base(handle, owner) { }
+
+              public override void OnCreate()
+              {
+                  base.OnCreate();
+                  set_main(&Run);
+              }
+
+              [DllImport("main")] static extern void set_main(delegate* unmanaged<void> f);
+              [DllImport("SDL2")] static extern int SDL_Init(uint flags);
+              [DllImport("SDL2")] static extern int SDL_ShowSimpleMessageBox(uint flags, string title, string message, IntPtr window);
+
+              [UnmanagedCallersOnly]
+              static void Run()
+              {
+                  string text;
+                  try
+                  {
+                      var types = System.Reflection.Assembly.Load("Barotrauma").GetTypes();
+                      text = "Game code loaded: " + types.Length + " types";
+                  }
+                  catch (System.Reflection.ReflectionTypeLoadException e)
+                  {
+                      text = "Some types failed:\n" + e.LoaderExceptions[0];
+                  }
+                  catch (Exception e) { text = e.ToString(); }
+                  SDL_Init(0x20);
+                  SDL_ShowSimpleMessageBox(0x40, "Game code test", text, IntPtr.Zero);
+              }
+          }
+          END
+      - name: Build native libraries
+        run: |
+          NDK=$ANDROID_NDK_LATEST_HOME
+          cmake -S SDL -B sdl-build -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release
+          cmake --build sdl-build -j4
+          cp sdl-build/libSDL2.so app/libs/arm64-v8a/
+          $NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang \
+            -shared -fPIC main.c -o app/libs/arm64-v8a/libmain.so
+      - run: dotnet build app -c Release -m:1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-code-apk
+          path: app/bin/Release/**/*-Signed.apk
