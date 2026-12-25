@@ -1,16 +1,130 @@
 name: Build
 on: [push, workflow_dispatch]
 jobs:
-  test-apk:
+  sdl-test-apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
       - run: dotnet workload install android
-      - run: dotnet new android -n Hello
-      - run: dotnet build Hello -c Release
+      - name: Get SDL2
+        run: git clone --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL.git
+      - name: Write app files
+        run: |
+          mkdir -p app/libs/arm64-v8a app/java
+          cp SDL/android-project/app/src/main/java/org/libsdl/app/*.java app/java/
+
+          cat > main.c <<'END'
+          static void (*callback)(void);
+          void set_main(void (*f)(void)) { callback = f; }
+          int SDL_main(int argc, char **argv) { if (callback) callback(); return 0; }
+          END
+
+          cat > app/BaroTest.csproj <<'END'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <TargetFramework>net10.0-android</TargetFramework>
+              <OutputType>Exe</OutputType>
+              <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+              <ApplicationId>com.tlking.barotest</ApplicationId>
+              <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+              <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+            </PropertyGroup>
+            <ItemGroup>
+              <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
+              <AndroidJavaSource Include="java/*.java" Bind="false" />
+            </ItemGroup>
+          </Project>
+          END
+
+          cat > app/AndroidManifest.xml <<'END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Baro Test">
+              <activity android:name="org.libsdl.app.SDLActivity" android:exported="true"
+                  android:screenOrientation="sensorLandscape"
+                  android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          END
+
+          cat > app/App.cs <<'END'
+          using System;
+          using System.Runtime.CompilerServices;
+          using System.Runtime.InteropServices;
+          using Android.App;
+          using Android.Runtime;
+
+          namespace BaroTest;
+
+          [Application]
+          public unsafe class App : Application
+          {
+              public App(IntPtr handle, JniHandleOwnership owner) : base(handle, owner) { }
+
+              public override void OnCreate()
+              {
+                  base.OnCreate();
+                  set_main(&Run);
+              }
+
+              [StructLayout(LayoutKind.Sequential)]
+              struct Rect { public int X, Y, W, H; }
+
+              [DllImport("main")] static extern void set_main(delegate* unmanaged<void> f);
+              [DllImport("SDL2")] static extern int SDL_Init(uint flags);
+              [DllImport("SDL2")] static extern IntPtr SDL_CreateWindow(string title, int x, int y, int w, int h, uint flags);
+              [DllImport("SDL2")] static extern IntPtr SDL_CreateRenderer(IntPtr window, int index, uint flags);
+              [DllImport("SDL2")] static extern int SDL_PollEvent(byte* e);
+              [DllImport("SDL2")] static extern uint SDL_GetMouseState(out int x, out int y);
+              [DllImport("SDL2")] static extern int SDL_SetRenderDrawColor(IntPtr r, byte red, byte g, byte b, byte a);
+              [DllImport("SDL2")] static extern int SDL_RenderClear(IntPtr r);
+              [DllImport("SDL2")] static extern int SDL_RenderFillRect(IntPtr r, ref Rect rect);
+              [DllImport("SDL2")] static extern void SDL_RenderPresent(IntPtr r);
+
+              [UnmanagedCallersOnly]
+              static void Run()
+              {
+                  SDL_Init(0x20); // video
+                  IntPtr window = SDL_CreateWindow("Baro Test", 0, 0, 1280, 720, 0x1);
+                  IntPtr renderer = SDL_CreateRenderer(window, -1, 0);
+                  var box = new Rect { X = 200, Y = 200, W = 200, H = 200 };
+                  byte* e = stackalloc byte[64];
+                  while (true)
+                  {
+                      while (SDL_PollEvent(e) != 0)
+                          if (*(uint*)e == 0x100) return; // quit
+
+                      bool touching = (SDL_GetMouseState(out int x, out int y) & 1) != 0;
+                      if (touching) { box.X = x - 100; box.Y = y - 100; }
+
+                      SDL_SetRenderDrawColor(renderer, 10, 30, 60, 255);
+                      SDL_RenderClear(renderer);
+                      SDL_SetRenderDrawColor(renderer, 255, (byte)(touching ? 80 : 180), 0, 255);
+                      SDL_RenderFillRect(renderer, ref box);
+                      SDL_RenderPresent(renderer);
+                      System.Threading.Thread.Sleep(16);
+                  }
+              }
+          }
+          END
+      - name: Build native libraries
+        run: |
+          NDK=$ANDROID_NDK_LATEST_HOME
+          cmake -S SDL -B sdl-build -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release
+          cmake --build sdl-build -j4
+          cp sdl-build/libSDL2.so app/libs/arm64-v8a/
+          $NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang \
+            -shared -fPIC main.c -o app/libs/arm64-v8a/libmain.so
+      - run: dotnet build app -c Release
       - uses: actions/upload-artifact@v4
         with:
-          name: hello-apk
-          path: Hello/bin/Release/**/*-Signed.apk
+          name: sdl-test-apk
+          path: app/bin/Release/**/*-Signed.apk
