@@ -33,6 +33,7 @@ jobs:
             </PropertyGroup>
             <ItemGroup>
               <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
+              <AndroidJavaSource Remove="java/*.java" />
               <AndroidJavaSource Include="java/*.java" Bind="false" />
             </ItemGroup>
           </Project>
