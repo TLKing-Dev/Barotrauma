@@ -20,6 +20,7 @@ jobs:
               p=R+f; s=open(p,'rb').read(); assert a.encode() in s,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
           sub('MonoGame.Framework.Linux.NetStandard.csproj','DESKTOPGL;','DESKTOPGL;GLES;')
           sub('Utilities/FuncLoader.Desktop.cs','libdl.so.2','libdl.so')
+          sub('TitleContainer.Desktop.cs','Location = AppDomain.CurrentDomain.BaseDirectory;','Location = Directory.GetCurrentDirectory();')
           sub('SDL/SDL2.cs','LoadLibrary("libSDL2-2.0.so.0")','LoadLibrary("libSDL2.so")')
           sub('SDL/SDL2.cs','Path.GetDirectoryName(typeof(Sdl).Assembly.Location);','Path.GetDirectoryName(typeof(Sdl).Assembly.Location) ?? "";')
           sub('Graphics/OpenGL.SDL.cs','BoundApi = RenderApi.GL;','BoundApi = RenderApi.ES;')
