@@ -1,7 +1,7 @@
 name: Build
 on: [push, workflow_dispatch]
 jobs:
-  shader-test-apk:
+  game-code-apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +24,15 @@ jobs:
           sub('SDL/SDL2.cs','Path.GetDirectoryName(typeof(Sdl).Assembly.Location);','Path.GetDirectoryName(typeof(Sdl).Assembly.Location) ?? "";')
           sub('Graphics/OpenGL.SDL.cs','BoundApi = RenderApi.GL;','BoundApi = RenderApi.ES;')
           sub('Graphics/States/RasterizerState.OpenGL.cs','#if WINDOWS || DESKTOPGL','#if (WINDOWS || DESKTOPGL) && !GLES')
+          p='Barotrauma/BarotraumaClient/LinuxClient.csproj'
+          s=open(p,'rb').read()
+          for a,b in [(b'<OutputType>WinExe</OutputType>',b'<OutputType>Library</OutputType>'),
+                      (b'<PlatformTarget>x64</PlatformTarget>',b'<PlatformTarget>AnyCPU</PlatformTarget>'),
+                      (b'<Import Project="../BarotraumaShared/DeployGameAnalytics.props" />',b''),
+                      (b'<Import Project="../BarotraumaShared/BuildDLC.props" />',b'')]:
+              assert a in s,a
+              s=s.replace(a,b)
+          open(p,'wb').write(s)
           END
           python3 patch.py
       - name: Write app files
@@ -46,13 +55,15 @@ jobs:
               <ApplicationId>com.tlking.barotest</ApplicationId>
               <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
               <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+              <AndroidLinkMode>None</AndroidLinkMode>
+              <RunAOTCompilation>false</RunAOTCompilation>
             </PropertyGroup>
             <ItemGroup>
               <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
               <AndroidJavaSource Remove="java/*.java" />
               <AndroidJavaSource Include="java/*.java" Bind="false" />
-              <AndroidAsset Include="../Barotrauma/BarotraumaClient/Content/Effects/*_opengl.xnb" Link="Effects/%(Filename)%(Extension)" />
               <ProjectReference Include="../Libraries/MonoGame.Framework/Src/MonoGame.Framework/MonoGame.Framework.Linux.NetStandard.csproj" />
+              <ProjectReference Include="../Barotrauma/BarotraumaClient/LinuxClient.csproj" AdditionalProperties="Configuration=Release;Platform=AnyCPU" />
             </ItemGroup>
           </Project>
           END
@@ -90,102 +101,29 @@ jobs:
               public override void OnCreate()
               {
                   base.OnCreate();
-                  AssetContent.Open = path => Assets.Open(path);
                   set_main(&Run);
               }
 
               [DllImport("main")] static extern void set_main(delegate* unmanaged<void> f);
+              [DllImport("SDL2")] static extern int SDL_Init(uint flags);
               [DllImport("SDL2")] static extern int SDL_ShowSimpleMessageBox(uint flags, string title, string message, IntPtr window);
 
               [UnmanagedCallersOnly]
               static void Run()
               {
+                  string text;
                   try
                   {
-                      using var game = new TestGame();
-                      game.Run();
+                      var types = System.Reflection.Assembly.Load("Barotrauma").GetTypes();
+                      text = "Game code loaded: " + types.Length + " types";
                   }
-                  catch (Exception e)
+                  catch (System.Reflection.ReflectionTypeLoadException e)
                   {
-                      Android.Util.Log.Error("BaroTest", e.ToString());
-                      SDL_ShowSimpleMessageBox(0x10, "Baro Test error", e.ToString(), IntPtr.Zero);
+                      text = "Some types failed:\n" + e.LoaderExceptions[0];
                   }
-              }
-          }
-          END
-
-          cat > app/TestGame.cs <<'END'
-          using System;
-          using System.IO;
-          using System.Runtime.InteropServices;
-          using System.Text;
-          using Microsoft.Xna.Framework;
-          using Microsoft.Xna.Framework.Content;
-          using Microsoft.Xna.Framework.Graphics;
-
-          namespace BaroTest;
-
-          public class AssetContent : ContentManager
-          {
-              public static Func<string, Stream> Open;
-              public AssetContent(IServiceProvider services) : base(services) { }
-              protected override Stream OpenStream(string name) => Open(name + ".xnb");
-          }
-
-          public class TestGame : Game
-          {
-              [DllImport("SDL2")] static extern int SDL_ShowSimpleMessageBox(uint flags, string title, string message, IntPtr window);
-
-              static readonly string[] Names = { "blueprintshader", "blurshader", "damageshader", "deformshader", "gradientshader",
-                  "grainshader", "losshader", "monochromeshader", "postprocess", "solidcolor", "thresholdtint", "watershader", "wearableclip" };
-
-              readonly GraphicsDeviceManager graphics;
-
-              public TestGame() { graphics = new GraphicsDeviceManager(this); }
-
-              protected override void Draw(GameTime time)
-              {
-                  var batch = new SpriteBatch(GraphicsDevice);
-                  var white = new Texture2D(GraphicsDevice, 1, 1);
-                  white.SetData(new[] { Color.White });
-                  var content = new AssetContent(Services);
-                  var log = new StringWriter();
-                  Console.SetOut(log);
-                  var report = new StringBuilder();
-                  int passed = 0;
-
-                  foreach (var name in Names)
-                  {
-                      log.GetStringBuilder().Clear();
-                      string step = "load";
-                      try
-                      {
-                          var effect = content.Load<Effect>("Effects/" + name + "_opengl");
-                          foreach (var technique in effect.Techniques)
-                              foreach (var pass in technique.Passes)
-                              {
-                                  step = technique.Name + "/" + pass.Name;
-                                  effect.CurrentTechnique = technique;
-                                  batch.Begin(SpriteSortMode.Immediate);
-                                  pass.Apply();
-                                  batch.Draw(white, new Rectangle(0, 0, 64, 64), Color.White);
-                                  batch.End();
-                              }
-                          passed++;
-                          report.AppendLine("OK   " + name);
-                      }
-                      catch (Exception e)
-                      {
-                          var detail = log.ToString().Trim();
-                          if (detail.Length > 200) detail = detail.Substring(0, 200);
-                          report.AppendLine("FAIL " + name + " (" + step + "): " + e.GetType().Name + ": " + e.Message + " " + detail);
-                          try { batch.End(); } catch { }
-                      }
-                  }
-
-                  var text = passed + " of " + Names.Length + " passed\n" + report;
-                  SDL_ShowSimpleMessageBox(0x40, "Shader test", text, IntPtr.Zero);
-                  Exit();
+                  catch (Exception e) { text = e.ToString(); }
+                  SDL_Init(0x20);
+                  SDL_ShowSimpleMessageBox(0x40, "Game code test", text, IntPtr.Zero);
               }
           }
           END
@@ -201,5 +139,5 @@ jobs:
       - run: dotnet build app -c Release
       - uses: actions/upload-artifact@v4
         with:
-          name: shader-test-apk
+          name: game-code-apk
           path: app/bin/Release/**/*-Signed.apk
