@@ -367,24 +367,13 @@ jobs:
                   hold = new Java.Lang.Runnable(StartDrag);
               }
 
-              // A finger held still grabs whatever is under it.
+              // A finger held still presses the button where the pointer already is.
               void StartDrag()
               {
                   if (moved) { return; }
                   dragging = true;
                   PerformHapticFeedback(FeedbackConstants.LongPress);
-                  Follow(startX, startY, true);
-              }
-
-              void Follow(float x, float y, bool held)
-              {
-                  lock (pad)
-                  {
-                      pad[4] = x / Width;
-                      pad[5] = y / Height;
-                      pad[6] = 1;
-                      pad[7] = held ? 1 : 0;
-                  }
+                  lock (pad) { pad[7] = 1; }
               }
 
               public override bool OnTouchEvent(MotionEvent e)
@@ -402,17 +391,12 @@ jobs:
                   }
                   else if (a == MotionEventActions.Move)
                   {
-                      if (dragging)
-                      {
-                          Follow(x, y, true);
-                          return true;
-                      }
-                      if (MathF.Abs(x - startX) > slop || MathF.Abs(y - startY) > slop)
+                      if (!dragging && (MathF.Abs(x - startX) > slop || MathF.Abs(y - startY) > slop))
                       {
                           moved = true;
                           RemoveCallbacks(hold);
                       }
-                      if (moved)
+                      if (moved || dragging)
                       {
                           lock (pad)
                           {
@@ -428,7 +412,7 @@ jobs:
                       RemoveCallbacks(hold);
                       if (dragging)
                       {
-                          Follow(x, y, false);
+                          lock (pad) { pad[7] = 0; }
                           dragging = false;
                       }
                       else if (a == MotionEventActions.Up && !moved && e.EventTime - startTime < 350)
