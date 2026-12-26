@@ -386,7 +386,7 @@ jobs:
               Place(stick, 100, 77, 215);
 
               // TOUCH: taps go straight to the game again, for menus.
-              var mode = Make("PAD", GravityFlags.Left, 78, -13);
+              var mode = Make("PAD", GravityFlags.Left, 79, -14);
               buttons.Add(mode);
               mode.Click += (s, e) =>
               {
@@ -395,18 +395,18 @@ jobs:
                   lock (pad) { pad[3] = usePad ? 1 : 0; }
                   mode.Text = usePad ? "PAD" : "TOUCH";
               };
-              Hold("FIRE", Keycode.F9, GravityFlags.Left, 182, 27);
+              Hold("FIRE", Keycode.F9, GravityFlags.Left, 199, 44);
 
-              Hold("USE", Keycode.E, GravityFlags.Right, 76, 79);
-                  Toggle("AIM", Keycode.F10, GravityFlags.Right, 150, 93);
-                  Toggle("RUN", Keycode.ShiftLeft, GravityFlags.Left, 209, 185);
-                  Toggle("CROUCH", Keycode.CtrlLeft, GravityFlags.Left, 220, 274);
-                  Hold("GRAB", Keycode.G, GravityFlags.Right, 188, 147);
-                  Hold("HEAL", Keycode.H, GravityFlags.Right, 198, 34);
+              Hold("USE", Keycode.E, GravityFlags.Right, 90, 77);
+                  Toggle("AIM", Keycode.F10, GravityFlags.Right, 150, 106);
+                  Toggle("RUN", Keycode.ShiftLeft, GravityFlags.Left, 226, 177);
+                  Toggle("CROUCH", Keycode.CtrlLeft, GravityFlags.Left, 230, 271);
+                  Hold("GRAB", Keycode.G, GravityFlags.Right, 207, 153);
+                  Hold("HEAL", Keycode.H, GravityFlags.Right, 222, 85);
                   Hold("RAG", Keycode.Space, GravityFlags.Right, 21, 23);
-                  Hold("CMD", Keycode.C, GravityFlags.Right, 224, 91);
+                  Hold("CMD", Keycode.C, GravityFlags.Right, 197, 28);
 
-                  var amount = Make("ALL", GravityFlags.Left, 139, -13);
+                  var amount = Make("ALL", GravityFlags.Left, 142, -13);
                   buttons.Add(amount);
                   System.AppContext.SetData("take", "ALL");
                   amount.Click += (s, e) =>
@@ -572,7 +572,7 @@ jobs:
               readonly Dictionary<View, ViewStates> before = new();
               EditLayer layer;
               LinearLayout panel;
-              TextView title;
+              TextView title, sizeText, alphaText;
               SeekBar size, alpha;
               public View Selected; // null means every control
 
@@ -582,7 +582,7 @@ jobs:
                   this.root = root;
                   this.items = items;
                   this.opacity = opacity;
-                  saved = activity.GetSharedPreferences("controls2", Android.Content.FileCreationMode.Private);
+                  saved = activity.GetSharedPreferences("controls3", Android.Content.FileCreationMode.Private);
                   foreach (var (name, view) in items)
                   {
                       view.TranslationX = saved.GetFloat(name + ".x", 0);
@@ -593,13 +593,15 @@ jobs:
                   }
               }
 
-              static float DefaultAlpha(string name) => name == "MOVE" ? 0.65f : 0.8f;
+              static float DefaultAlpha(string name) => 1f;
 
               static float DefaultSize(string name) => name switch
               {
-                  "MOVE" or "CMD" => 1f,
-                  "PAD" or "HIDE" => 0.6f,
-                  "RAG" => 0.7f,
+                  "MOVE" => 1f,
+                  "PAD" or "HIDE" => 0.5f,
+                  "AMOUNT" => 0.7f,
+                  "RAG" => 0.72f,
+                  "RUN" => 0.82f,
                   _ => 0.8f,
               };
               public IEnumerable<View> Items => items.Values;
@@ -654,17 +656,40 @@ jobs:
                   }
 
                   title = Label("");
-                  Label("Size");
+                  sizeText = Label("Size");
                   size = Slider(130, value =>
                   {
                       foreach (var view in Targets()) { view.ScaleX = view.ScaleY = (value + 50) / 100f; }
+                      sizeText.Text = $"Size: {value + 50}%";
                       layer.Invalidate();
                   });
-                  Label("Opacity");
+                  alphaText = Label("Opacity");
                   alpha = Slider(90, value =>
                   {
                       foreach (var view in Targets()) { view.Alpha = opacity[view] = (value + 10) / 100f; }
+                      alphaText.Text = $"Opacity: {value + 10}%";
                   });
+                  var arrows = new LinearLayout(activity);
+                  panel.AddView(arrows);
+                  Arrow(arrows, "←", -1, 0);
+                  Arrow(arrows, "↑", 0, -1);
+                  Arrow(arrows, "↓", 0, 1);
+                  Arrow(arrows, "→", 1, 0);
+
+                  // Drag the heading to move this panel out of the way.
+                  float fromX = 0, fromY = 0;
+                  title.Touch += (s, e) =>
+                  {
+                      if (e.Event.ActionMasked == MotionEventActions.Move)
+                      {
+                          panel.TranslationX += e.Event.RawX - fromX;
+                          panel.TranslationY += e.Event.RawY - fromY;
+                      }
+                      fromX = e.Event.RawX;
+                      fromY = e.Event.RawY;
+                      e.Handled = true;
+                  };
+
                   var row = new LinearLayout(activity);
                   panel.AddView(row);
                   Choice(row, "All", () => Select(null));
@@ -675,18 +700,65 @@ jobs:
                   Select(null);
               }
 
+              // One tap moves 1 step; holding the arrow keeps moving. With "All", everything moves together.
+              void Arrow(LinearLayout row, string symbol, int dx, int dy)
+              {
+                  var b = new Button(activity) { Text = symbol, Focusable = false };
+                  row.AddView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
+                  void Step()
+                  {
+                      float dp = activity.Resources.DisplayMetrics.Density;
+                      foreach (var view in Targets())
+                      {
+                          view.TranslationX += dx * dp;
+                          view.TranslationY += dy * dp;
+                      }
+                      layer.Invalidate();
+                      ShowPosition();
+                  }
+                  Java.Lang.Runnable repeat = null;
+                  repeat = new Java.Lang.Runnable(() => { Step(); b.PostDelayed(repeat, 60); });
+                  b.Touch += (s, e) =>
+                  {
+                      var a = e.Event.ActionMasked;
+                      if (a == MotionEventActions.Down) { Step(); b.PostDelayed(repeat, 400); }
+                      else if (a == MotionEventActions.Up || a == MotionEventActions.Cancel) { b.RemoveCallbacks(repeat); }
+                      e.Handled = true;
+                  };
+              }
+
+              // The centre of the chosen control, to line buttons up exactly.
+              public void ShowPosition()
+              {
+                  if (Selected == null) { title.Text = "Editing: all controls"; return; }
+                  float dp = activity.Resources.DisplayMetrics.Density;
+                  var box = new Android.Graphics.Rect();
+                  Selected.GetHitRect(box);
+                  foreach (var (name, item) in items)
+                  {
+                      if (item == Selected) { title.Text = $"{name}   X {Math.Round(box.ExactCenterX() / dp)}   Y {Math.Round(box.ExactCenterY() / dp)}"; }
+                  }
+              }
+
               public void Select(View view)
               {
                   Selected = view;
                   var shown = view;
                   foreach (var (name, item) in items)
                   {
-                      if (item == view) { title.Text = "Editing: " + name; }
                       shown ??= item;
                   }
-                  if (view == null) { title.Text = "Editing: all controls (tap one to pick it)"; }
                   size.Progress = (int)Math.Round(shown.ScaleX * 100) - 50;
                   alpha.Progress = (int)Math.Round(opacity[shown] * 100) - 10;
+                  bool sameSize = true, sameAlpha = true;
+                  foreach (var item in Targets())
+                  {
+                      sameSize &= Math.Abs(item.ScaleX - shown.ScaleX) < 0.005f;
+                      sameAlpha &= Math.Abs(opacity[item] - opacity[shown]) < 0.005f;
+                  }
+                  sizeText.Text = sameSize ? $"Size: {Math.Round(shown.ScaleX * 100)}%" : "Size: mixed";
+                  alphaText.Text = sameAlpha ? $"Opacity: {Math.Round(opacity[shown] * 100)}%" : "Opacity: mixed";
+                  ShowPosition();
                   layer.Invalidate();
               }
 
@@ -768,6 +840,7 @@ jobs:
                       float cx = box.CenterX() + x - lastX, cy = box.CenterY() + y - lastY;
                       if (cx > 0 && cx < Width) { view.TranslationX += x - lastX; }
                       if (cy > 0 && cy < Height) { view.TranslationY += y - lastY; }
+                  editor.ShowPosition();
                       Invalidate();
                   }
                   lastX = x;
