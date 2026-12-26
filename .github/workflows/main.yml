@@ -38,6 +38,7 @@ jobs:
               p='Barotrauma/BarotraumaClient/ClientSource/'+f; s=open(p,'rb').read(); assert a.encode() in s,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
           game('Utils/TextureLoader.cs','CompressTextures && compress','CompressTextures && compress && System.OperatingSystem.IsWindows()')
           game('Events/EventActions/ConversationAction.cs','Sum(c => c.Rect.Height);','Sum(c => c.Rect.Height < 100000 ? c.Rect.Height : c.RectTransform.MinSize.Y);')
+          game('PlayerInput.cs','latestMouseState = Mouse.GetState();','latestMouseState = Mouse.GetState(); if (Keyboard.GetState().IsKeyDown(Keys.F10)) { var m = latestMouseState; latestMouseState = new MouseState(m.X, m.Y, m.ScrollWheelValue, m.LeftButton, m.MiddleButton, ButtonState.Pressed, m.XButton1, m.XButton2); }')
           game('GameMain.cs','Assembly.GetEntryAssembly().GetName().Version','typeof(GameMain).Assembly.GetName().Version')
           game('Program.cs','            setLinuxEnv();','')
           game('Program.cs','Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly().Location);','System.IO.Directory.GetCurrentDirectory();')
@@ -108,6 +109,103 @@ jobs:
           </manifest>
           END
 
+          cat > app/Controls.cs <<'END'
+          using System.Collections.Generic;
+          using Android.App;
+          using Android.OS;
+          using Android.Views;
+          using Android.Widget;
+
+          namespace BaroTest;
+
+          // On-screen buttons drawn over the game. Each one sends a normal keyboard key.
+          class Controls : Java.Lang.Object, Application.IActivityLifecycleCallbacks
+          {
+              bool added;
+
+              public void OnActivityResumed(Activity activity)
+              {
+                  if (added) { return; }
+                  added = true;
+
+                  var root = new FrameLayout(activity);
+                  var buttons = new List<View>();
+                  float dp = activity.Resources.DisplayMetrics.Density;
+
+                  Button Make(string text, GravityFlags side, int x, int y)
+                  {
+                      var b = new Button(activity) { Text = text, Focusable = false, Alpha = 0.45f };
+                      b.SetPadding(0, 0, 0, 0);
+                      b.TextSize = 11;
+                      var lp = new FrameLayout.LayoutParams((int)(52 * dp), (int)(52 * dp), side | GravityFlags.Top);
+                      lp.TopMargin = (int)(y * dp);
+                      if (side == GravityFlags.Left) { lp.LeftMargin = (int)(x * dp); }
+                      else { lp.RightMargin = (int)(x * dp); }
+                      root.AddView(b, lp);
+                      return b;
+                  }
+
+                  void Send(KeyEventActions action, Keycode key) => activity.DispatchKeyEvent(new KeyEvent(action, key));
+
+                  void Hold(string text, Keycode key, GravityFlags side, int x, int y)
+                  {
+                      var b = Make(text, side, x, y);
+                      buttons.Add(b);
+                      b.Touch += (s, e) =>
+                      {
+                          var a = e.Event.ActionMasked;
+                          if (a == MotionEventActions.Down) { Send(KeyEventActions.Down, key); }
+                          else if (a == MotionEventActions.Up || a == MotionEventActions.Cancel) { Send(KeyEventActions.Up, key); }
+                          e.Handled = true;
+                      };
+                  }
+
+                  void Toggle(string text, Keycode key, GravityFlags side, int x, int y)
+                  {
+                      var b = Make(text, side, x, y);
+                      buttons.Add(b);
+                      bool on = false;
+                      b.Click += (s, e) =>
+                      {
+                          on = !on;
+                          b.Alpha = on ? 0.9f : 0.45f;
+                          Send(on ? KeyEventActions.Down : KeyEventActions.Up, key);
+                      };
+                  }
+
+                  Hold("W", Keycode.W, GravityFlags.Left, 68, 80);
+                  Hold("A", Keycode.A, GravityFlags.Left, 12, 136);
+                  Hold("D", Keycode.D, GravityFlags.Left, 124, 136);
+                  Hold("S", Keycode.S, GravityFlags.Left, 68, 192);
+
+                  Hold("USE", Keycode.E, GravityFlags.Right, 12, 80);
+                  Toggle("AIM", Keycode.F10, GravityFlags.Right, 68, 80);
+                  Toggle("RUN", Keycode.ShiftLeft, GravityFlags.Right, 12, 136);
+                  Hold("CROUCH", Keycode.CtrlLeft, GravityFlags.Right, 68, 136);
+                  Hold("GRAB", Keycode.G, GravityFlags.Right, 12, 192);
+                  Hold("HEAL", Keycode.H, GravityFlags.Right, 68, 192);
+                  Hold("RAG", Keycode.Space, GravityFlags.Right, 12, 248);
+                  Hold("CMD", Keycode.C, GravityFlags.Right, 68, 248);
+
+                  var hide = Make("HIDE", GravityFlags.Left, 180, 0);
+                  hide.Click += (s, e) =>
+                  {
+                      bool show = buttons[0].Visibility != ViewStates.Visible;
+                      foreach (var b in buttons) { b.Visibility = show ? ViewStates.Visible : ViewStates.Gone; }
+                      hide.Text = show ? "HIDE" : "SHOW";
+                  };
+
+                  activity.AddContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+              }
+
+              public void OnActivityCreated(Activity activity, Bundle savedInstanceState) { }
+              public void OnActivityDestroyed(Activity activity) { }
+              public void OnActivityPaused(Activity activity) { }
+              public void OnActivitySaveInstanceState(Activity activity, Bundle outState) { }
+              public void OnActivityStarted(Activity activity) { }
+              public void OnActivityStopped(Activity activity) { }
+          }
+          END
           cat > app/App.cs <<'END'
           using System;
           using System.Runtime.CompilerServices;
@@ -128,6 +226,7 @@ jobs:
               {
                   base.OnCreate();
                   instance = this;
+                  RegisterActivityLifecycleCallbacks(new Controls());
                   set_main(&Run);
               }
 
