@@ -300,7 +300,7 @@ jobs:
               Hold("USE", Keycode.E, GravityFlags.Right, 12, 80);
                   Toggle("AIM", Keycode.F10, GravityFlags.Right, 68, 80);
                   Toggle("RUN", Keycode.ShiftLeft, GravityFlags.Right, 12, 136);
-                  Hold("CROUCH", Keycode.CtrlLeft, GravityFlags.Right, 68, 136);
+                  Toggle("CROUCH", Keycode.CtrlLeft, GravityFlags.Right, 68, 136);
                   Hold("GRAB", Keycode.G, GravityFlags.Right, 12, 192);
                   Hold("HEAL", Keycode.H, GravityFlags.Right, 68, 192);
                   Hold("RAG", Keycode.Space, GravityFlags.Right, 12, 248);
@@ -505,12 +505,15 @@ jobs:
                   }
 
                   layer = new EditLayer(activity, this);
+                  // Buttons are raised views; the editor has to sit higher to receive the touches.
+                  layer.Elevation = 100 * dp;
                   root.AddView(layer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
 
                   panel = new LinearLayout(activity) { Orientation = Orientation.Vertical, Clickable = true };
                   panel.SetBackgroundColor(new Android.Graphics.Color(20, 30, 45, 240));
                   int gap = (int)(10 * dp);
                   panel.SetPadding(gap, gap, gap, gap);
+                  panel.Elevation = 110 * dp;
 
                   TextView Label(string text)
                   {
