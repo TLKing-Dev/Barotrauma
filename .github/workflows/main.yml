@@ -221,6 +221,9 @@ jobs:
           p='Barotrauma/BarotraumaClient/ClientSource/Items/Inventory.cs'; s=open(p,'rb').read()
           s,n=re.subn(rb'(public static void UpdateDragging\(\)\s*\{)', rb'\1 bool resumed = ResumeSplitDrop();', s); assert n==1
           open(p,'wb').write(s)
+          # full AOT rejects this attribute on two Steam callbacks (Steam is not used on the phone)
+          for p in ('Libraries/Facepunch.Steamworks/SteamNetworkingUtils.cs','Libraries/Facepunch.Steamworks/Networking/BroadcastBufferManager.cs'):
+              s=open(p,'rb').read(); assert b'[MonoPInvokeCallback]' in s,p; open(p,'wb').write(s.replace(b'[MonoPInvokeCallback]',b''))
           game('GameMain.cs','GUI.PauseMenuOpen || GUI.SettingsMenuOpen ||','GUI.PauseMenuOpen || GUI.SettingsMenuOpen || Inventory.AmountPopupOpen ||')
           game('GameMain.cs','Assembly.GetEntryAssembly().GetName().Version','typeof(GameMain).Assembly.GetName().Version')
           game('Program.cs','            setLinuxEnv();','')
