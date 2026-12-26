@@ -43,6 +43,19 @@ jobs:
           game('Program.cs','Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly().Location);','System.IO.Directory.GetCurrentDirectory();')
           game('Sounds/OpenAL/Al.cs','"libopenal.so.1"','"libopenal.so"')
           game('Sounds/OpenAL/Alc.cs','"libopenal.so.1"','"libopenal.so"')
+          def fix(p,a,b):
+              s=open(p,'rb').read(); assert a.encode() in s,(p,a); open(p,'wb').write(s.replace(a.encode(),b.encode(),1))
+          core='Libraries/BarotraumaLibs/BarotraumaCore/Extensions/PointExtensions.cs'
+          fix(core,'new Point((int)(p.X * f), (int)(p.Y * f))','new Point(ToInt(p.X * f), ToInt(p.Y * f))')
+          fix(core,'new Point((int)(p.X * v.X), (int)(p.Y * v.Y))','new Point(ToInt(p.X * v.X), ToInt(p.Y * v.Y))')
+          fix(core,'public static Point Multiply(this Point p, float f)','static int ToInt(float v) => v >= -2147483000f && v <= 2147483000f ? (int)v : int.MinValue;\n        public static Point Multiply(this Point p, float f)')
+          mg='Libraries/MonoGame.Framework/Src/MonoGame.Framework/'
+          sdl=mg+'SDL/SDLGamePlatform.cs'
+          fix(mg+'Input/KeyboardUtil.SDL.cs','_map.Add(27, Keys.Escape);','_map.Add(27, Keys.Escape);\n            _map.Add(1073742094, Keys.Escape);')
+          fix(sdl,'Sdl.Init((int)(','Sdl.SetHint("SDL_ANDROID_TRAP_BACK_BUTTON", "1");\n            Sdl.Init((int)(')
+          fix(sdl,'_keys.Remove(key);','if (key == Microsoft.Xna.Framework.Input.Keys.Escape) { _escUp = Environment.TickCount; _escHeld = true; } else { _keys.Remove(key); }')
+          fix(sdl,'Game.Tick();','Game.Tick();\n                if (_escHeld && Environment.TickCount - _escUp > 100) { _keys.Remove(Microsoft.Xna.Framework.Input.Keys.Escape); _escHeld = false; }')
+          fix(sdl,'public override void RunLoop()','int _escUp;\n        bool _escHeld;\n\n        public override void RunLoop()')
           END
           python3 patch.py
       - name: Write app files
