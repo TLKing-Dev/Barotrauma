@@ -99,6 +99,24 @@ jobs:
                   public static void UpdateVariable()"""
           game('PlayerInput.cs','latestMouseState = Mouse.GetState();','latestMouseState = ApplyTouch(Mouse.GetState());')
           game('PlayerInput.cs','public static void UpdateVariable()',touch)
+          editbutton = """private void CreateBottomButtons()
+                  {
+                      if (Screen.Selected == GameMain.MainMenuScreen)
+                      {
+                          new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "Touch Controls")
+                          {
+                              OnClicked = (btn, obj) =>
+                              {
+                                  (System.AppContext.GetData("editControls") as System.Action)?.Invoke();
+                                  return false;
+                              }
+                          };
+                      }"""
+          p='Barotrauma/BarotraumaClient/ClientSource/Settings/SettingsMenu.cs'
+          s=open(p,'rb').read().decode('utf-8-sig')
+          import re
+          s,n=re.subn(r'private void CreateBottomButtons\(\)\s*\{', lambda m: editbutton, s, count=1); assert n==1
+          open(p,'w',encoding='utf-8-sig').write(s)
           game('GameMain.cs','Assembly.GetEntryAssembly().GetName().Version','typeof(GameMain).Assembly.GetName().Version')
           game('Program.cs','            setLinuxEnv();','')
           game('Program.cs','Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly().Location);','System.IO.Directory.GetCurrentDirectory();')
@@ -193,6 +211,7 @@ jobs:
 
                   var root = new FrameLayout(activity);
                   var buttons = new List<View>();
+              var opacity = new Dictionary<View, float>();
                   float dp = activity.Resources.DisplayMetrics.Density;
 
                   Button Make(string text, GravityFlags side, int x, int y)
@@ -233,7 +252,7 @@ jobs:
                       b.Click += (s, e) =>
                       {
                           on = !on;
-                          b.Alpha = on ? 0.9f : 0.45f;
+                          b.Alpha = on ? MathF.Min(1f, opacity[b] * 2f) : opacity[b];
                           Send(on ? KeyEventActions.Down : KeyEventActions.Up, key);
                       };
                   }
@@ -298,6 +317,16 @@ jobs:
                       mode.Text = "PAD";
                       hide.Text = show ? "HIDE" : "SHOW";
                   };
+
+                  var items = new Dictionary<string, View>();
+                  foreach (var view in buttons)
+                  {
+                      if (view == touchPad) { continue; }
+                      items[view == stick ? "MOVE" : view == mode ? "PAD" : ((Button)view).Text] = view;
+                  }
+                  items["HIDE"] = hide;
+                  var editor = new ControlEditor(activity, root, items, opacity);
+                  System.AppContext.SetData("editControls", new Action(() => activity.RunOnUiThread(editor.Open)));
 
                   activity.AddContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
               }
@@ -420,6 +449,209 @@ jobs:
                           lock (pad) { pad[2] = 1; }
                       }
                   }
+                  return true;
+              }
+          }
+
+          // Lets the player drag each control and set its size and opacity. Saved on the phone.
+          class ControlEditor
+          {
+              readonly Activity activity;
+              readonly FrameLayout root;
+              readonly Dictionary<string, View> items;
+              readonly Dictionary<View, float> opacity;
+              readonly Android.Content.ISharedPreferences saved;
+              readonly Dictionary<View, ViewStates> before = new();
+              EditLayer layer;
+              LinearLayout panel;
+              TextView title;
+              SeekBar size, alpha;
+              public View Selected; // null means every control
+
+              public ControlEditor(Activity activity, FrameLayout root, Dictionary<string, View> items, Dictionary<View, float> opacity)
+              {
+                  this.activity = activity;
+                  this.root = root;
+                  this.items = items;
+                  this.opacity = opacity;
+                  saved = activity.GetSharedPreferences("controls", Android.Content.FileCreationMode.Private);
+                  foreach (var (name, view) in items)
+                  {
+                      view.TranslationX = saved.GetFloat(name + ".x", 0);
+                      view.TranslationY = saved.GetFloat(name + ".y", 0);
+                      view.ScaleX = view.ScaleY = saved.GetFloat(name + ".size", 1);
+                      opacity[view] = saved.GetFloat(name + ".alpha", name == "MOVE" ? 1f : 0.45f);
+                      view.Alpha = opacity[view];
+                  }
+              }
+
+              public IEnumerable<View> Items => items.Values;
+
+              IEnumerable<View> Targets()
+              {
+                  if (Selected != null) { return new[] { Selected }; }
+                  return items.Values;
+              }
+
+              public void Open()
+              {
+                  if (layer != null) { return; }
+                  float dp = activity.Resources.DisplayMetrics.Density;
+                  before.Clear();
+                  foreach (var view in items.Values)
+                  {
+                      before[view] = view.Visibility;
+                      view.Visibility = ViewStates.Visible;
+                  }
+
+                  layer = new EditLayer(activity, this);
+                  root.AddView(layer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+
+                  panel = new LinearLayout(activity) { Orientation = Orientation.Vertical, Clickable = true };
+                  panel.SetBackgroundColor(new Android.Graphics.Color(20, 30, 45, 240));
+                  int gap = (int)(10 * dp);
+                  panel.SetPadding(gap, gap, gap, gap);
+
+                  TextView Label(string text)
+                  {
+                      var label = new TextView(activity) { Text = text };
+                      label.SetTextColor(Android.Graphics.Color.White);
+                      panel.AddView(label);
+                      return label;
+                  }
+                  SeekBar Slider(int max, Action<int> changed)
+                  {
+                      var bar = new SeekBar(activity) { Max = max, Focusable = false };
+                      bar.ProgressChanged += (s, e) => { if (e.FromUser) { changed(e.Progress); } };
+                      panel.AddView(bar);
+                      return bar;
+                  }
+                  void Choice(LinearLayout row, string text, Action action)
+                  {
+                      var b = new Button(activity) { Text = text, Focusable = false };
+                      b.Click += (s, e) => action();
+                      row.AddView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
+                  }
+
+                  title = Label("");
+                  Label("Size");
+                  size = Slider(130, value =>
+                  {
+                      foreach (var view in Targets()) { view.ScaleX = view.ScaleY = (value + 50) / 100f; }
+                      layer.Invalidate();
+                  });
+                  Label("Opacity");
+                  alpha = Slider(90, value =>
+                  {
+                      foreach (var view in Targets()) { view.Alpha = opacity[view] = (value + 10) / 100f; }
+                  });
+                  var row = new LinearLayout(activity);
+                  panel.AddView(row);
+                  Choice(row, "All", () => Select(null));
+                  Choice(row, "Reset", Reset);
+                  Choice(row, "Done", Close);
+
+                  root.AddView(panel, new FrameLayout.LayoutParams((int)(270 * dp), ViewGroup.LayoutParams.WrapContent, GravityFlags.Center));
+                  Select(null);
+              }
+
+              public void Select(View view)
+              {
+                  Selected = view;
+                  var shown = view;
+                  foreach (var (name, item) in items)
+                  {
+                      if (item == view) { title.Text = "Editing: " + name; }
+                      shown ??= item;
+                  }
+                  if (view == null) { title.Text = "Editing: all controls (tap one to pick it)"; }
+                  size.Progress = (int)Math.Round(shown.ScaleX * 100) - 50;
+                  alpha.Progress = (int)Math.Round(opacity[shown] * 100) - 10;
+                  layer.Invalidate();
+              }
+
+              void Reset()
+              {
+                  foreach (var (name, view) in items)
+                  {
+                      if (Selected != null && view != Selected) { continue; }
+                      view.TranslationX = view.TranslationY = 0;
+                      view.ScaleX = view.ScaleY = 1;
+                      view.Alpha = opacity[view] = name == "MOVE" ? 1f : 0.45f;
+                  }
+                  Select(Selected);
+              }
+
+              void Close()
+              {
+                  var edit = saved.Edit();
+                  foreach (var (name, view) in items)
+                  {
+                      edit.PutFloat(name + ".x", view.TranslationX);
+                      edit.PutFloat(name + ".y", view.TranslationY);
+                      edit.PutFloat(name + ".size", view.ScaleX);
+                      edit.PutFloat(name + ".alpha", opacity[view]);
+                      view.Visibility = before[view];
+                  }
+                  edit.Apply();
+                  root.RemoveView(panel);
+                  root.RemoveView(layer);
+                  layer = null;
+              }
+          }
+
+          // Covers the screen while editing, so dragging a control does not press it.
+          class EditLayer : View
+          {
+              readonly ControlEditor editor;
+              readonly Android.Graphics.Paint paint = new(Android.Graphics.PaintFlags.AntiAlias);
+              readonly Android.Graphics.Rect box = new();
+              float lastX, lastY;
+              bool dragging;
+
+              public EditLayer(Android.Content.Context context, ControlEditor editor) : base(context)
+              {
+                  this.editor = editor;
+              }
+
+              protected override void OnDraw(Android.Graphics.Canvas canvas)
+              {
+                  canvas.DrawColor(new Android.Graphics.Color(0, 0, 0, 110));
+                  paint.SetStyle(Android.Graphics.Paint.Style.Stroke);
+                  paint.StrokeWidth = 4;
+                  foreach (var view in editor.Items)
+                  {
+                      view.GetHitRect(box);
+                      paint.Color = view == editor.Selected ? Android.Graphics.Color.Yellow : Android.Graphics.Color.White;
+                      canvas.DrawRect(box, paint);
+                  }
+              }
+
+              public override bool OnTouchEvent(MotionEvent e)
+              {
+                  float x = e.GetX(), y = e.GetY();
+                  if (e.ActionMasked == MotionEventActions.Down)
+                  {
+                      View hit = null;
+                      foreach (var view in editor.Items)
+                      {
+                          view.GetHitRect(box);
+                          if (box.Contains((int)x, (int)y)) { hit = view; }
+                      }
+                      dragging = hit != null;
+                      editor.Select(hit);
+                  }
+                  else if (e.ActionMasked == MotionEventActions.Move && dragging)
+                  {
+                      var view = editor.Selected;
+                      view.GetHitRect(box);
+                      float cx = box.CenterX() + x - lastX, cy = box.CenterY() + y - lastY;
+                      if (cx > 0 && cx < Width) { view.TranslationX += x - lastX; }
+                      if (cy > 0 && cy < Height) { view.TranslationY += y - lastY; }
+                      Invalidate();
+                  }
+                  lastX = x;
+                  lastY = y;
                   return true;
               }
           }
