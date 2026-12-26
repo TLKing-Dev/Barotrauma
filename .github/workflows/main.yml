@@ -131,6 +131,10 @@ jobs:
                   private static List<Item> pendingDrop;
                   private static SlotReference pendingSlot;
                   private static bool splitChosen;
+                  private static GUIMessageBox amountPopup;
+
+                  // The game pauses while this is true (single player only).
+                  public static bool AmountPopupOpen => amountPopup != null && GUIMessageBox.MessageBoxes.Contains(amountPopup);
 
                   private static bool Picking => System.AppContext.GetData("take") as string == "PICK";
 
@@ -173,6 +177,7 @@ jobs:
                       int count = items.Count;
                       int amount = (count + 1) / 2;
                       var box = new GUIMessageBox(items[0].Name, "", new LocalizedString[] { "Move", "Cancel" }, new Vector2(0.35f, 0.4f));
+                      amountPopup = box;
                       var label = new GUITextBlock(new RectTransform(new Vector2(1f, 0.25f), box.Content.RectTransform), $"{amount} / {count}", textAlignment: Alignment.Center);
                       var row = new GUILayoutGroup(new RectTransform(new Vector2(1f, 0.25f), box.Content.RectTransform), isHorizontal: true) { Stretch = true, RelativeSpacing = 0.03f };
                       var minus = new GUIButton(new RectTransform(new Vector2(0.15f, 1f), row.RectTransform), "-");
@@ -212,6 +217,7 @@ jobs:
           p='Barotrauma/BarotraumaClient/ClientSource/Items/Inventory.cs'; s=open(p,'rb').read()
           s,n=re.subn(rb'(public static void UpdateDragging\(\)\s*\{)', rb'\1 bool resumed = ResumeSplitDrop();', s); assert n==1
           open(p,'wb').write(s)
+          game('GameMain.cs','GUI.PauseMenuOpen || GUI.SettingsMenuOpen ||','GUI.PauseMenuOpen || GUI.SettingsMenuOpen || Inventory.AmountPopupOpen ||')
           game('GameMain.cs','Assembly.GetEntryAssembly().GetName().Version','typeof(GameMain).Assembly.GetName().Version')
           game('Program.cs','            setLinuxEnv();','')
           game('Program.cs','Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly().Location);','System.IO.Directory.GetCurrentDirectory();')
