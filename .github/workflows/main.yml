@@ -38,11 +38,12 @@ jobs:
               p='Barotrauma/BarotraumaClient/ClientSource/'+f; s=open(p,'rb').read(); assert a.encode() in s,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
           game('Utils/TextureLoader.cs','CompressTextures && compress','CompressTextures && compress && System.OperatingSystem.IsWindows()')
           game('Events/EventActions/ConversationAction.cs','Sum(c => c.Rect.Height);','Sum(c => c.Rect.Height < 100000 ? c.Rect.Height : c.RectTransform.MinSize.Y);')
-          touch = """// Shared with the on-screen controls: { moved x, moved y, tapped, touchpad on }
+          touch = """// Shared with the on-screen controls: { moved x, moved y, tapped, touchpad on, finger x, finger y, jump to finger, dragging }
                   private static float[] pad;
                   private static float padX, padY;
                   private static int tapStart;
-                  private static bool tapping;
+                  private static bool tapping, dragging;
+          private static int dragStart;
 
                   private static MouseState ApplyTouch(MouseState m)
                   {
@@ -64,7 +65,12 @@ jobs:
                                   float speed = GameMain.GraphicsHeight * 1.4f;
                                   padX = System.Math.Clamp(padX + pad[0] * speed, 0, GameMain.GraphicsWidth - 1);
                                   padY = System.Math.Clamp(padY + pad[1] * speed, 0, GameMain.GraphicsHeight - 1);
-                                  x = (int)padX;
+                                  if (pad[6] > 0)
+                        {
+                            padX = System.Math.Clamp(pad[4] * GameMain.GraphicsWidth, 0, GameMain.GraphicsWidth - 1);
+                            padY = System.Math.Clamp(pad[5] * GameMain.GraphicsHeight, 0, GameMain.GraphicsHeight - 1);
+                        }
+                        x = (int)padX;
                                   y = (int)padY;
                                   if (x != m.X || y != m.Y) { Mouse.SetPosition(x, y); }
                               }
@@ -74,10 +80,13 @@ jobs:
                                   padY = y;
                               }
                               if (pad[2] > 0) { tapping = true; tapStart = System.Environment.TickCount; }
-                              pad[0] = pad[1] = pad[2] = 0;
+                              if (pad[7] > 0 && !dragging) { dragStart = System.Environment.TickCount; }
+                    dragging = pad[7] > 0;
+                    pad[0] = pad[1] = pad[2] = pad[6] = 0;
                           }
                       }
-                      if (tapping)
+                      if (dragging && System.Environment.TickCount - dragStart >= 60) { click = true; }
+            if (tapping)
                       {
                           if (System.Environment.TickCount - tapStart < 80) { click = true; }
                           else { tapping = false; }
@@ -240,7 +249,7 @@ jobs:
                       Send(want[i] ? KeyEventActions.Down : KeyEventActions.Up, moveKeys[i]);
                   }
               });
-              var pad = new float[] { 0, 0, 0, 1 };
+              var pad = new float[] { 0, 0, 0, 1, 0, 0, 0, 0 };
               System.AppContext.SetData("pad", pad);
               var touchPad = new TouchPad(activity, pad);
 
@@ -349,11 +358,33 @@ jobs:
               readonly float[] pad;
               float lastX, lastY, startX, startY;
               long startTime;
-              bool moved;
+              bool moved, dragging;
+              readonly Java.Lang.Runnable hold;
 
               public TouchPad(Android.Content.Context context, float[] pad) : base(context)
               {
                   this.pad = pad;
+                  hold = new Java.Lang.Runnable(StartDrag);
+              }
+
+              // A finger held still grabs whatever is under it.
+              void StartDrag()
+              {
+                  if (moved) { return; }
+                  dragging = true;
+                  PerformHapticFeedback(FeedbackConstants.LongPress);
+                  Follow(startX, startY, true);
+              }
+
+              void Follow(float x, float y, bool held)
+              {
+                  lock (pad)
+                  {
+                      pad[4] = x / Width;
+                      pad[5] = y / Height;
+                      pad[6] = 1;
+                      pad[7] = held ? 1 : 0;
+                  }
               }
 
               public override bool OnTouchEvent(MotionEvent e)
@@ -366,11 +397,21 @@ jobs:
                       startX = lastX = x;
                       startY = lastY = y;
                       startTime = e.EventTime;
-                      moved = false;
+                      moved = dragging = false;
+                      PostDelayed(hold, 350);
                   }
                   else if (a == MotionEventActions.Move)
                   {
-                      if (MathF.Abs(x - startX) > slop || MathF.Abs(y - startY) > slop) { moved = true; }
+                      if (dragging)
+                      {
+                          Follow(x, y, true);
+                          return true;
+                      }
+                      if (MathF.Abs(x - startX) > slop || MathF.Abs(y - startY) > slop)
+                      {
+                          moved = true;
+                          RemoveCallbacks(hold);
+                      }
                       if (moved)
                       {
                           lock (pad)
@@ -382,9 +423,18 @@ jobs:
                           lastY = y;
                       }
                   }
-                  else if (a == MotionEventActions.Up && !moved && e.EventTime - startTime < 300)
+                  else if (a == MotionEventActions.Up || a == MotionEventActions.Cancel)
                   {
-                      lock (pad) { pad[2] = 1; }
+                      RemoveCallbacks(hold);
+                      if (dragging)
+                      {
+                          Follow(x, y, false);
+                          dragging = false;
+                      }
+                      else if (a == MotionEventActions.Up && !moved && e.EventTime - startTime < 350)
+                      {
+                          lock (pad) { pad[2] = 1; }
+                      }
                   }
                   return true;
               }
