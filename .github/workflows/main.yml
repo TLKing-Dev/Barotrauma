@@ -104,6 +104,10 @@ jobs:
                   {
                       if (true) // main menu and pause menu
                       {
+                          new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "FPS Info")
+                          {
+                              OnClicked = (btn, obj) => { GameMain.ShowPerf = !GameMain.ShowPerf; return false; }
+                          };
                           new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "Touch Controls")
                           {
                               OnClicked = (btn, obj) =>
@@ -259,10 +263,13 @@ jobs:
               <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
               <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
               <AndroidLinkMode>None</AndroidLinkMode>
-              <RunAOTCompilation>false</RunAOTCompilation>
+              <RunAOTCompilation>true</RunAOTCompilation>
+              <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
+              <EnableLLVM>true</EnableLLVM>
             </PropertyGroup>
             <ItemGroup>
               <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
+              <AndroidEnvironment Include="perf.env" />
               <AndroidJavaSource Remove="java/*.java" />
               <AndroidJavaSource Include="java/*.java" Bind="false" />
               <ProjectReference Include="../Libraries/MonoGame.Framework/Src/MonoGame.Framework/MonoGame.Framework.Linux.NetStandard.csproj" />
@@ -270,6 +277,8 @@ jobs:
             </ItemGroup>
           </Project>
           END
+
+          echo 'MONO_GC_PARAMS=nursery-size=32m' > app/perf.env
 
           cat > app/AndroidManifest.xml <<'END'
           <?xml version="1.0" encoding="utf-8"?>
@@ -403,14 +412,14 @@ jobs:
               };
               Hold("FIRE", Keycode.F9, GravityFlags.Left, 199, 44);
 
-              Hold("USE", Keycode.E, GravityFlags.Right, 90, 77);
-                  Toggle("AIM", Keycode.F10, GravityFlags.Right, 150, 106);
+              Hold("USE", Keycode.E, GravityFlags.Right, 133, 91);
+                  Toggle("AIM", Keycode.F10, GravityFlags.Left, 157, 114);
                   Toggle("RUN", Keycode.ShiftLeft, GravityFlags.Left, 226, 177);
                   Toggle("CROUCH", Keycode.CtrlLeft, GravityFlags.Left, 230, 271);
                   Hold("GRAB", Keycode.G, GravityFlags.Right, 207, 153);
-                  Hold("HEAL", Keycode.H, GravityFlags.Right, 222, 85);
+                  Hold("HEAL", Keycode.H, GravityFlags.Right, 258, 16);
                   Hold("RAG", Keycode.Space, GravityFlags.Right, 21, 23);
-                  Hold("CMD", Keycode.C, GravityFlags.Right, 197, 28);
+                  Hold("CMD", Keycode.C, GravityFlags.Right, 187, 14);
 
                   var amount = Make("ALL", GravityFlags.Left, 142, -13);
                   buttons.Add(amount);
@@ -588,7 +597,7 @@ jobs:
                   this.root = root;
                   this.items = items;
                   this.opacity = opacity;
-                  saved = activity.GetSharedPreferences("controls3", Android.Content.FileCreationMode.Private);
+                  saved = activity.GetSharedPreferences("controls4", Android.Content.FileCreationMode.Private);
                   foreach (var (name, view) in items)
                   {
                       view.TranslationX = saved.GetFloat(name + ".x", 0);
@@ -599,7 +608,7 @@ jobs:
                   }
               }
 
-              static float DefaultAlpha(string name) => 1f;
+              static float DefaultAlpha(string name) => 0.6f;
 
               static float DefaultSize(string name) => name switch
               {
@@ -607,8 +616,7 @@ jobs:
                   "PAD" or "HIDE" => 0.5f,
                   "AMOUNT" => 0.7f,
                   "RAG" => 0.72f,
-                  "RUN" => 0.82f,
-                  _ => 0.8f,
+                  _ => 0.95f,
               };
               public IEnumerable<View> Items => items.Values;
 
@@ -982,7 +990,7 @@ jobs:
           cp al-build/libopenal.so app/libs/arm64-v8a/
           $NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang \
             -shared -fPIC main.c -o app/libs/arm64-v8a/libmain.so
-      - run: dotnet build app -c Release -m:1
+      - run: dotnet build app -c Release -m:1 -p:AndroidNdkDirectory="$ANDROID_NDK_LATEST_HOME"
       - uses: actions/upload-artifact@v4
         with:
           name: game-code-apk
