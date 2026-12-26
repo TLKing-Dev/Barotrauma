@@ -37,6 +37,7 @@ jobs:
           def game(f,a,b):
               p='Barotrauma/BarotraumaClient/ClientSource/'+f; s=open(p,'rb').read(); assert a.encode() in s,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
           game('Utils/TextureLoader.cs','CompressTextures && compress','CompressTextures && compress && System.OperatingSystem.IsWindows()')
+          game('Events/EventActions/ConversationAction.cs','Sum(c => c.Rect.Height);','Sum(c => c.Rect.Height < 100000 ? c.Rect.Height : c.RectTransform.MinSize.Y);')
           game('GameMain.cs','Assembly.GetEntryAssembly().GetName().Version','typeof(GameMain).Assembly.GetName().Version')
           game('Program.cs','            setLinuxEnv();','')
           game('Program.cs','Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly().Location);','System.IO.Directory.GetCurrentDirectory();')
