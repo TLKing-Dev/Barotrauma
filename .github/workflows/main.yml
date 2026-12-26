@@ -96,6 +96,8 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+            <uses-permission android:name="android.permission.INTERNET" />
+            <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
             <application android:label="Baro Test">
               <activity android:name="org.libsdl.app.SDLActivity" android:exported="true"
                   android:screenOrientation="sensorLandscape"
@@ -110,6 +112,7 @@ jobs:
           END
 
           cat > app/Controls.cs <<'END'
+          using System;
           using System.Collections.Generic;
           using Android.App;
           using Android.OS;
@@ -173,12 +176,14 @@ jobs:
                       };
                   }
 
-                  Hold("W", Keycode.W, GravityFlags.Left, 68, 80);
-                  Hold("A", Keycode.A, GravityFlags.Left, 12, 136);
-                  Hold("D", Keycode.D, GravityFlags.Left, 124, 136);
-                  Hold("S", Keycode.S, GravityFlags.Left, 68, 192);
+                  var stick = new Joystick(activity, (key, down) => Send(down ? KeyEventActions.Down : KeyEventActions.Up, key));
+              var slp = new FrameLayout.LayoutParams((int)(170 * dp), (int)(170 * dp), GravityFlags.Left | GravityFlags.Top);
+              slp.LeftMargin = (int)(20 * dp);
+              slp.TopMargin = (int)(80 * dp);
+              root.AddView(stick, slp);
+              buttons.Add(stick);
 
-                  Hold("USE", Keycode.E, GravityFlags.Right, 12, 80);
+              Hold("USE", Keycode.E, GravityFlags.Right, 12, 80);
                   Toggle("AIM", Keycode.F10, GravityFlags.Right, 68, 80);
                   Toggle("RUN", Keycode.ShiftLeft, GravityFlags.Right, 12, 136);
                   Hold("CROUCH", Keycode.CtrlLeft, GravityFlags.Right, 68, 136);
@@ -204,6 +209,61 @@ jobs:
               public void OnActivitySaveInstanceState(Activity activity, Bundle outState) { }
               public void OnActivityStarted(Activity activity) { }
               public void OnActivityStopped(Activity activity) { }
+          }
+
+          // Movement stick: holds W, A, S and D according to where the thumb is.
+          class Joystick : View
+          {
+              static readonly Keycode[] Keys = { Keycode.W, Keycode.A, Keycode.S, Keycode.D };
+              readonly bool[] held = new bool[4];
+              readonly Action<Keycode, bool> send;
+              readonly Android.Graphics.Paint paint = new(Android.Graphics.PaintFlags.AntiAlias);
+              float x, y; // thumb position, -1 to 1
+
+              public Joystick(Android.Content.Context context, Action<Keycode, bool> send) : base(context)
+              {
+                  this.send = send;
+              }
+
+              protected override void OnDraw(Android.Graphics.Canvas canvas)
+              {
+                  float r = Width / 2f;
+                  paint.Color = new Android.Graphics.Color(255, 255, 255, 45);
+                  canvas.DrawCircle(r, r, r, paint);
+                  paint.Color = new Android.Graphics.Color(255, 255, 255, 120);
+                  canvas.DrawCircle(r + x * r * 0.65f, r + y * r * 0.65f, r * 0.35f, paint);
+              }
+
+              public override bool OnTouchEvent(MotionEvent e)
+              {
+                  var a = e.ActionMasked;
+                  if (a == MotionEventActions.Up || a == MotionEventActions.Cancel)
+                  {
+                      x = y = 0;
+                  }
+                  else
+                  {
+                      float r = Width / 2f;
+                      x = (e.GetX() - r) / r;
+                      y = (e.GetY() - r) / r;
+                      float length = MathF.Sqrt(x * x + y * y);
+                      if (length > 1) { x /= length; y /= length; }
+                  }
+                  // Up and down need a firmer push, so walking doesn't climb or crouch by accident.
+                  Set(0, y < -0.55f);
+                  Set(1, x < -0.3f);
+                  Set(2, y > 0.55f);
+                  Set(3, x > 0.3f);
+                  Invalidate();
+                  return true;
+              }
+
+              void Set(int i, bool down)
+              {
+                  if (held[i] == down) { return; }
+                  held[i] = down;
+                  send(Keys[i], down);
+              }
           }
           END
           cat > app/App.cs <<'END'
