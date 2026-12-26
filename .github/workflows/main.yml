@@ -101,7 +101,7 @@ jobs:
           game('PlayerInput.cs','public static void UpdateVariable()',touch)
           editbutton = """private void CreateBottomButtons()
                   {
-                      if (Screen.Selected == GameMain.MainMenuScreen)
+                      if (true) // main menu and pause menu
                       {
                           new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "Touch Controls")
                           {
