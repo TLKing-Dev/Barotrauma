@@ -85,10 +85,11 @@ jobs:
                     pad[0] = pad[1] = pad[2] = pad[6] = 0;
                           }
                       }
-                      if (dragging && System.Environment.TickCount - dragStart >= 60) { click = true; }
+                      bool aiming = keys.IsKeyDown(Keys.F10);
+            if (!aiming && dragging && System.Environment.TickCount - dragStart >= 60) { click = true; }
             if (tapping)
                       {
-                          if (System.Environment.TickCount - tapStart < 80) { click = true; }
+                          if (System.Environment.TickCount - tapStart < 80) { click |= !aiming; }
                           else { tapping = false; }
                       }
                       return new MouseState(x, y, m.ScrollWheelValue,
@@ -117,6 +118,100 @@ jobs:
           import re
           s,n=re.subn(r'private void CreateBottomButtons\(\)\s*\{', lambda m: editbutton, s, count=1); assert n==1
           open(p,'w',encoding='utf-8-sig').write(s)
+          split = """using System;
+          using System.Collections.Generic;
+          using System.Linq;
+          using Microsoft.Xna.Framework;
+
+          namespace Barotrauma
+          {
+              // "How many?" popup for stacks, used while the PICK button is on.
+              partial class Inventory
+              {
+                  private static List<Item> pendingDrop;
+                  private static SlotReference pendingSlot;
+                  private static bool splitChosen;
+
+                  private static bool Picking => System.AppContext.GetData("take") as string == "PICK";
+
+                  private static bool AskSplitForDrop()
+                  {
+                      if (!Picking || DraggingItems.Count < 2) { return false; }
+                      var slot = selectedSlot;
+                      var items = DraggingItems.ToList();
+                      DraggingItems.Clear();
+                      AskAmount(items, chosen => { pendingDrop = chosen; pendingSlot = slot; });
+                      return true;
+                  }
+
+                  private static bool ResumeSplitDrop()
+                  {
+                      if (pendingDrop == null) { return false; }
+                      DraggingItems.Clear();
+                      DraggingItems.AddRange(pendingDrop);
+                      selectedSlot = pendingSlot;
+                      pendingDrop = null;
+                      return true;
+                  }
+
+                  protected static void AskSplitForDoubleClick()
+                  {
+                      if (splitChosen) { splitChosen = false; return; }
+                      if (!Picking || doubleClickedItems.Count < 2) { return; }
+                      var items = doubleClickedItems.ToList();
+                      doubleClickedItems.Clear();
+                      AskAmount(items, chosen =>
+                      {
+                          doubleClickedItems.Clear();
+                          doubleClickedItems.AddRange(chosen);
+                          splitChosen = true;
+                      });
+                  }
+
+                  private static void AskAmount(List<Item> items, Action<List<Item>> move)
+                  {
+                      int count = items.Count;
+                      int amount = (count + 1) / 2;
+                      var box = new GUIMessageBox(items[0].Name, "", new LocalizedString[] { "Move", "Cancel" }, new Vector2(0.35f, 0.4f));
+                      var label = new GUITextBlock(new RectTransform(new Vector2(1f, 0.25f), box.Content.RectTransform), $"{amount} / {count}", textAlignment: Alignment.Center);
+                      var row = new GUILayoutGroup(new RectTransform(new Vector2(1f, 0.25f), box.Content.RectTransform), isHorizontal: true) { Stretch = true, RelativeSpacing = 0.03f };
+                      var minus = new GUIButton(new RectTransform(new Vector2(0.15f, 1f), row.RectTransform), "-");
+                      var slider = new GUIScrollBar(new RectTransform(new Vector2(0.7f, 1f), row.RectTransform), barSize: 0.1f, style: "GUISlider");
+                      var plus = new GUIButton(new RectTransform(new Vector2(0.15f, 1f), row.RectTransform), "+");
+
+                      void Step(int change)
+                      {
+                          amount = Math.Clamp(amount + change, 1, count);
+                          slider.BarScroll = (amount - 1f) / (count - 1);
+                          label.Text = $"{amount} / {count}";
+                      }
+                      Step(0);
+                      slider.OnMoved = (bar, scroll) =>
+                      {
+                          amount = 1 + (int)Math.Round(scroll * (count - 1));
+                          label.Text = $"{amount} / {count}";
+                          return true;
+                      };
+                      minus.OnClicked = (b, o) => { Step(-1); return true; };
+                      plus.OnClicked = (b, o) => { Step(1); return true; };
+                      box.Buttons[0].OnClicked = (b, o) => { move(items.Take(amount).ToList()); box.Close(); return true; };
+                      box.Buttons[1].OnClicked = (b, o) => { box.Close(); return true; };
+                  }
+              }
+          }
+          """
+          open('Barotrauma/BarotraumaClient/ClientSource/Items/SplitStack.cs','w').write(split)
+
+          def edit(f,a,b):
+              p='Barotrauma/BarotraumaClient/ClientSource/Items/'+f; s=open(p,'rb').read(); assert s.count(a.encode())==1,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
+          edit('Inventory.cs','DraggingItems.Any() && PlayerInput.PrimaryMouseButtonReleased()','DraggingItems.Any() && (resumed || PlayerInput.PrimaryMouseButtonReleased())')
+          edit('Inventory.cs','if (!DetermineMouseOnInventory(ignoreDraggedItem: true) &&','if (!resumed && !DetermineMouseOnInventory(ignoreDraggedItem: true) &&')
+          edit('Inventory.cs','HandleInventorySlotDrop();','if (!resumed && AskSplitForDrop()) { return; }\n                    HandleInventorySlotDrop();')
+          edit('CharacterInventory.cs','if (doubleClickedItems.Any())','AskSplitForDoubleClick();\n            if (doubleClickedItems.Any())')
+          import re
+          p='Barotrauma/BarotraumaClient/ClientSource/Items/Inventory.cs'; s=open(p,'rb').read()
+          s,n=re.subn(rb'(public static void UpdateDragging\(\)\s*\{)', rb'\1 bool resumed = ResumeSplitDrop();', s); assert n==1
+          open(p,'wb').write(s)
           game('GameMain.cs','Assembly.GetEntryAssembly().GetName().Version','typeof(GameMain).Assembly.GetName().Version')
           game('Program.cs','            setLinuxEnv();','')
           game('Program.cs','Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly().Location);','System.IO.Directory.GetCurrentDirectory();')
@@ -216,7 +311,11 @@ jobs:
 
                   Button Make(string text, GravityFlags side, int x, int y)
                   {
-                      var b = new Button(activity) { Text = text, Focusable = false, Alpha = 0.45f };
+                      var b = new Button(activity) { Text = text, Focusable = false, Alpha = 0.8f };
+                      b.Background = new Android.Graphics.Drawables.BitmapDrawable(activity.Resources, Art.Porthole(false));
+                      b.StateListAnimator = null;
+                      b.SetTextColor(Art.Text);
+                      b.SetTypeface(Android.Graphics.Typeface.DefaultBold, Android.Graphics.TypefaceStyle.Bold);
                       b.SetPadding(0, 0, 0, 0);
                       b.TextSize = 11;
                       var lp = new FrameLayout.LayoutParams((int)(52 * dp), (int)(52 * dp), side | GravityFlags.Top);
@@ -252,7 +351,8 @@ jobs:
                       b.Click += (s, e) =>
                       {
                           on = !on;
-                          b.Alpha = on ? MathF.Min(1f, opacity[b] * 2f) : opacity[b];
+                          b.Background = new Android.Graphics.Drawables.BitmapDrawable(activity.Resources, Art.Porthole(on));
+                  b.SetTextColor(on ? Art.Lit : Art.Text);
                           Send(on ? KeyEventActions.Down : KeyEventActions.Up, key);
                       };
                   }
@@ -283,10 +383,10 @@ jobs:
               // Behind every button: drag to move the pointer, tap to click.
               root.AddView(touchPad, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
               buttons.Add(touchPad);
-              Place(stick, 100, 55, 195);
+              Place(stick, 100, 77, 215);
 
               // TOUCH: taps go straight to the game again, for menus.
-              var mode = Make("PAD", GravityFlags.Left, 240, 0);
+              var mode = Make("PAD", GravityFlags.Left, 78, -13);
               buttons.Add(mode);
               mode.Click += (s, e) =>
               {
@@ -295,19 +395,27 @@ jobs:
                   lock (pad) { pad[3] = usePad ? 1 : 0; }
                   mode.Text = usePad ? "PAD" : "TOUCH";
               };
-              Hold("FIRE", Keycode.F9, GravityFlags.Right, 124, 80);
+              Hold("FIRE", Keycode.F9, GravityFlags.Left, 182, 27);
 
-              Hold("USE", Keycode.E, GravityFlags.Right, 12, 80);
-                  Toggle("AIM", Keycode.F10, GravityFlags.Right, 68, 80);
-                  Toggle("RUN", Keycode.ShiftLeft, GravityFlags.Right, 12, 136);
-                  Toggle("CROUCH", Keycode.CtrlLeft, GravityFlags.Right, 68, 136);
-                  Hold("GRAB", Keycode.G, GravityFlags.Right, 12, 192);
-                  Hold("HEAL", Keycode.H, GravityFlags.Right, 68, 192);
-                  Hold("RAG", Keycode.Space, GravityFlags.Right, 12, 248);
-                  Hold("CMD", Keycode.C, GravityFlags.Right, 68, 248);
+              Hold("USE", Keycode.E, GravityFlags.Right, 76, 79);
+                  Toggle("AIM", Keycode.F10, GravityFlags.Right, 150, 93);
+                  Toggle("RUN", Keycode.ShiftLeft, GravityFlags.Left, 209, 185);
+                  Toggle("CROUCH", Keycode.CtrlLeft, GravityFlags.Left, 220, 274);
+                  Hold("GRAB", Keycode.G, GravityFlags.Right, 188, 147);
+                  Hold("HEAL", Keycode.H, GravityFlags.Right, 198, 34);
+                  Hold("RAG", Keycode.Space, GravityFlags.Right, 21, 23);
+                  Hold("CMD", Keycode.C, GravityFlags.Right, 224, 91);
 
+                  var amount = Make("ALL", GravityFlags.Left, 139, -13);
+                  buttons.Add(amount);
+                  System.AppContext.SetData("take", "ALL");
+                  amount.Click += (s, e) =>
+                  {
+                      amount.Text = amount.Text == "ALL" ? "PICK" : "ALL";
+                      System.AppContext.SetData("take", amount.Text);
+                  };
                   bool hidden = false;
-                  var hide = Make("HIDE", GravityFlags.Left, 180, 0);
+                  var hide = Make("HIDE", GravityFlags.Left, 107, -14);
                   hide.Click += (s, e) =>
                   {
                       bool show = hidden;
@@ -322,7 +430,7 @@ jobs:
                   foreach (var view in buttons)
                   {
                       if (view == touchPad) { continue; }
-                      items[view == stick ? "MOVE" : view == mode ? "PAD" : ((Button)view).Text] = view;
+                      items[view == stick ? "MOVE" : view == mode ? "PAD" : view == amount ? "AMOUNT" : ((Button)view).Text] = view;
                   }
                   items["HIDE"] = hide;
                   var editor = new ControlEditor(activity, root, items, opacity);
@@ -354,10 +462,10 @@ jobs:
               protected override void OnDraw(Android.Graphics.Canvas canvas)
               {
                   float r = Width / 2f;
-                  paint.Color = new Android.Graphics.Color(255, 255, 255, 40);
-                  canvas.DrawCircle(r, r, r, paint);
-                  paint.Color = new Android.Graphics.Color(255, 255, 255, 110);
-                  canvas.DrawCircle(r + x * r * 0.6f, r + y * r * 0.6f, r * 0.38f, paint);
+                  paint.Color = Android.Graphics.Color.White;
+                  canvas.DrawBitmap(Art.Porthole(false), null, new Android.Graphics.RectF(0, 0, Width, Height), paint);
+                  float cx = r + x * r * 0.55f, cy = r + y * r * 0.55f, k = r * 0.42f;
+                  canvas.DrawBitmap(Art.Porthole(true), null, new Android.Graphics.RectF(cx - k, cy - k, cx + k, cy + k), paint);
               }
 
               public override bool OnTouchEvent(MotionEvent e)
@@ -474,17 +582,26 @@ jobs:
                   this.root = root;
                   this.items = items;
                   this.opacity = opacity;
-                  saved = activity.GetSharedPreferences("controls", Android.Content.FileCreationMode.Private);
+                  saved = activity.GetSharedPreferences("controls2", Android.Content.FileCreationMode.Private);
                   foreach (var (name, view) in items)
                   {
                       view.TranslationX = saved.GetFloat(name + ".x", 0);
                       view.TranslationY = saved.GetFloat(name + ".y", 0);
-                      view.ScaleX = view.ScaleY = saved.GetFloat(name + ".size", 1);
-                      opacity[view] = saved.GetFloat(name + ".alpha", name == "MOVE" ? 1f : 0.45f);
+                      view.ScaleX = view.ScaleY = saved.GetFloat(name + ".size", DefaultSize(name));
+                      opacity[view] = saved.GetFloat(name + ".alpha", DefaultAlpha(name));
                       view.Alpha = opacity[view];
                   }
               }
 
+              static float DefaultAlpha(string name) => name == "MOVE" ? 0.65f : 0.8f;
+
+              static float DefaultSize(string name) => name switch
+              {
+                  "MOVE" or "CMD" => 1f,
+                  "PAD" or "HIDE" => 0.6f,
+                  "RAG" => 0.7f,
+                  _ => 0.8f,
+              };
               public IEnumerable<View> Items => items.Values;
 
               IEnumerable<View> Targets()
@@ -579,8 +696,8 @@ jobs:
                   {
                       if (Selected != null && view != Selected) { continue; }
                       view.TranslationX = view.TranslationY = 0;
-                      view.ScaleX = view.ScaleY = 1;
-                      view.Alpha = opacity[view] = name == "MOVE" ? 1f : 0.45f;
+                      view.ScaleX = view.ScaleY = DefaultSize(name);
+                      view.Alpha = opacity[view] = DefaultAlpha(name);
                   }
                   Select(Selected);
               }
@@ -656,6 +773,46 @@ jobs:
                   lastX = x;
                   lastY = y;
                   return true;
+              }
+          }
+
+          // Rusty riveted porthole, drawn once and reused.
+          static class Art
+          {
+              public static readonly Android.Graphics.Color Text = new(224, 217, 191);
+              public static readonly Android.Graphics.Color Lit = new(140, 255, 200);
+              static Android.Graphics.Bitmap off, on;
+
+              public static Android.Graphics.Bitmap Porthole(bool lit) => lit ? on ??= Draw(true) : off ??= Draw(false);
+
+              static Android.Graphics.Bitmap Draw(bool lit)
+              {
+                  var bitmap = Android.Graphics.Bitmap.CreateBitmap(200, 200, Android.Graphics.Bitmap.Config.Argb8888);
+                  var canvas = new Android.Graphics.Canvas(bitmap);
+                  var paint = new Android.Graphics.Paint(Android.Graphics.PaintFlags.AntiAlias);
+                  void Disc(float x, float y, float r, int red, int green, int blue)
+                  {
+                      paint.Color = new Android.Graphics.Color(red, green, blue);
+                      canvas.DrawCircle(x, y, r, paint);
+                  }
+                  Disc(100, 100, 99, 28, 22, 20);
+                  Disc(100, 100, 95, 104, 82, 66);
+                  Disc(100, 100, 82, 58, 46, 40);
+                  for (int i = 0; i < 10; i++)
+                  {
+                      float angle = i * MathF.PI / 5;
+                      float x = 100 + 88 * MathF.Cos(angle), y = 100 + 88 * MathF.Sin(angle);
+                      Disc(x, y, 6, 30, 24, 20);
+                      Disc(x - 1, y - 1, 4, 178, 158, 128);
+                  }
+                  if (lit) { Disc(100, 100, 78, 70, 200, 150); } else { Disc(100, 100, 78, 72, 104, 108); }
+                  Disc(100, 100, 71, 12, 20, 28);
+                  Disc(100, 112, 56, 16, 28, 40);
+                  paint.SetStyle(Android.Graphics.Paint.Style.Stroke);
+                  paint.StrokeWidth = 5;
+                  paint.Color = new Android.Graphics.Color(255, 255, 255, 45);
+                  canvas.DrawArc(new Android.Graphics.RectF(44, 44, 156, 156), 200, 75, false, paint);
+                  return bitmap;
               }
           }
           END
