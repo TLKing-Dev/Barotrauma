@@ -104,13 +104,14 @@ jobs:
                   {
                       if (true) // main menu and pause menu
                       {
-                          new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: $"Logic: {Timing.FixedUpdateRate}")
+                          new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: MapEntity.ItemSaver ? "Item Saver: On" : "Item Saver: Off")
                           {
                               OnClicked = (btn, obj) =>
                               {
-                                  Timing.FixedUpdateRate = Timing.FixedUpdateRate == 60 ? 45 : Timing.FixedUpdateRate == 45 ? 30 : 60;
-                                  System.IO.File.WriteAllText("logicrate.txt", Timing.FixedUpdateRate.ToString());
-                                  btn.Text = $"Logic: {Timing.FixedUpdateRate}";
+                                  MapEntity.ItemSaver = !MapEntity.ItemSaver;
+                                  if (MapEntity.ItemSaver) { System.IO.File.WriteAllText("itemsaver.txt", "on"); }
+                                  else { System.IO.File.Delete("itemsaver.txt"); }
+                                  btn.Text = MapEntity.ItemSaver ? "Item Saver: On" : "Item Saver: Off";
                                   return false;
                               }
                           };
@@ -234,18 +235,15 @@ jobs:
           # full AOT rejects this attribute on two Steam callbacks (Steam is not used on the phone)
           for p in ('Libraries/Facepunch.Steamworks/SteamNetworkingUtils.cs','Libraries/Facepunch.Steamworks/Networking/BroadcastBufferManager.cs'):
               s=open(p,'rb').read(); assert b'[MonoPInvokeCallback]' in s,p; open(p,'wb').write(s.replace(b'[MonoPInvokeCallback]',b''))
-          # Game logic rate: 60 (original), 45 or 30 steps a second, chosen in Settings
-          def shared(f,a,b):
-              p='Barotrauma/BarotraumaShared/SharedSource/'+f; s=open(p,'rb').read(); assert s.count(a.encode())==1,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
-          shared('Timing.cs','public const int FixedUpdateRate = 60;','public static int FixedUpdateRate = LoadRate(); static int LoadRate() { try { int r = int.Parse(System.IO.File.ReadAllText("logicrate.txt")); return r == 30 || r == 45 ? r : 60; } catch { return 60; } }')
-          shared('Timing.cs','public const double Step = 1.0 / FixedUpdateRate;','public static double Step => 1.0 / FixedUpdateRate;')
-          shared('Items/Components/Power/Powered.cs','protected const float UpdateInterval = (float)Timing.Step;','protected static float UpdateInterval => (float)Timing.Step;')
-          shared('Items/Components/Power/Powered.cs','battery.MaxOutPut / 60.0f;','battery.MaxOutPut * (float)Timing.Step;')
-          shared('Characters/AI/HumanAIController.cs','const float MaxDamagePerFrame','float MaxDamagePerFrame')
-          shared('Characters/AI/IndoorsSteeringManager.cs','float step = 1.0f / 60.0f;','float step = (float)Timing.Step;')
-          # pumps and engines were tuned per step at 60, so keep that number
-          shared('Items/Components/Machines/Pump.cs','deltaTime * Timing.FixedUpdateRate;','deltaTime * 60;')
-          shared('Items/Components/Machines/Engine.cs','deltaTime * Timing.FixedUpdateRate);','deltaTime * 60);')
+          # Item saver: characters and physics stay at 60; fixed equipment updates every other step
+          p='Barotrauma/BarotraumaShared/SharedSource/Map/MapEntity.cs'; s=open(p,'rb').read()
+          def swap(a,b):
+              global s
+              assert s.count(a.encode())==1,a; s=s.replace(a.encode(),b.encode())
+          swap('public static void UpdateAll(float deltaTime, Camera cam)','public static bool ItemSaver = System.IO.File.Exists("itemsaver.txt"); private static int itemStep;\n        public static void UpdateAll(float deltaTime, Camera cam)')
+          swap('Item lastUpdatedItem = null;','Item lastUpdatedItem = null; itemStep++;')
+          swap('item.Update(deltaTime, cam);','if (ItemSaver && item.body == null && item.ParentInventory == null && item.GetComponent<Barotrauma.Items.Components.Door>() == null && item.GetComponent<Barotrauma.Items.Components.Turret>() == null) { if (((item.ID + itemStep) & 1) == 0) { item.Update(deltaTime * 2, cam); } } else { item.Update(deltaTime, cam); }')
+          open(p,'wb').write(s)
           game('GameMain.cs','GUI.PauseMenuOpen || GUI.SettingsMenuOpen ||','GUI.PauseMenuOpen || GUI.SettingsMenuOpen || Inventory.AmountPopupOpen ||')
           game('GameMain.cs','Assembly.GetEntryAssembly().GetName().Version','typeof(GameMain).Assembly.GetName().Version')
           game('Program.cs','            setLinuxEnv();','')
