@@ -301,6 +301,8 @@ jobs:
               <AndroidJavaSource Include="java/*.java" Bind="false" />
               <ProjectReference Include="../Libraries/MonoGame.Framework/Src/MonoGame.Framework/MonoGame.Framework.Linux.NetStandard.csproj" />
               <ProjectReference Include="../Barotrauma/BarotraumaClient/LinuxClient.csproj" AdditionalProperties="Configuration=Release;Platform=AnyCPU" />
+              <ProjectReference Include="../Libraries/BarotraumaLibs/EosInterface/EosInterface.csproj" AdditionalProperties="Configuration=Release;Platform=AnyCPU" />
+              <ProjectReference Include="../Libraries/BarotraumaLibs/BarotraumaCore/BarotraumaCore.csproj" AdditionalProperties="Configuration=Release;Platform=AnyCPU" />
             </ItemGroup>
           </Project>
           END
