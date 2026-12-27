@@ -245,6 +245,8 @@ jobs:
           swap('item.Update(deltaTime, cam);','if (ItemSaver && item.body == null && item.ParentInventory == null && item.GetComponent<Barotrauma.Items.Components.Door>() == null && item.GetComponent<Barotrauma.Items.Components.Turret>() == null) { if (((item.ID + itemStep) & 1) == 0) { item.Update(deltaTime * 2, cam); } } else { item.Update(deltaTime, cam); }')
           open(p,'wb').write(s)
           game('GUI/GUI.cs','float x = 400;','float x = 400; DrawString(spriteBatch, new Vector2(900, startY), "Engine: " + (System.Type.GetType("Mono.Runtime") != null ? "Mono" : "CoreCLR"), Color.Yellow, Color.Black * 0.6f, font: GUIStyle.SmallFont);')
+          # Android cannot open folders or files this way; do nothing instead of crashing
+          game('Utils/ToolBox.cs','Process.Start(startInfo);','try { Process.Start(startInfo); } catch (System.Exception) { }')
           game('GameMain.cs','GUI.PauseMenuOpen || GUI.SettingsMenuOpen ||','GUI.PauseMenuOpen || GUI.SettingsMenuOpen || Inventory.AmountPopupOpen ||')
           game('GameMain.cs','Assembly.GetEntryAssembly().GetName().Version','typeof(GameMain).Assembly.GetName().Version')
           game('Program.cs','            setLinuxEnv();','')
@@ -290,6 +292,8 @@ jobs:
               <RunAOTCompilation>false</RunAOTCompilation>
               <!-- experiment: the CoreCLR engine instead of Mono; delete this line to go back -->
               <UseMonoRuntime>false</UseMonoRuntime>
+              <!-- the build tools cannot precompile this for Android, so let the phone compile while running -->
+              <PublishReadyToRun>false</PublishReadyToRun>
             </PropertyGroup>
             <ItemGroup>
               <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
