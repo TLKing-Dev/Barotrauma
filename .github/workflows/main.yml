@@ -244,7 +244,6 @@ jobs:
           swap('Item lastUpdatedItem = null;','Item lastUpdatedItem = null; itemStep++;')
           swap('item.Update(deltaTime, cam);','if (ItemSaver && item.body == null && item.ParentInventory == null && item.GetComponent<Barotrauma.Items.Components.Door>() == null && item.GetComponent<Barotrauma.Items.Components.Turret>() == null) { if (((item.ID + itemStep) & 1) == 0) { item.Update(deltaTime * 2, cam); } } else { item.Update(deltaTime, cam); }')
           open(p,'wb').write(s)
-          game('GUI/GUI.cs','float x = 400;','float x = 400; DrawString(spriteBatch, new Vector2(900, startY), "Engine: " + (System.Type.GetType("Mono.Runtime") != null ? "Mono" : "CoreCLR"), Color.Yellow, Color.Black * 0.6f, font: GUIStyle.SmallFont);')
           # Android cannot open folders or files this way; do nothing instead of crashing
           game('Utils/ToolBox.cs','Process.Start(startInfo);','try { Process.Start(startInfo); } catch (System.Exception) { }')
           game('GameMain.cs','GUI.PauseMenuOpen || GUI.SettingsMenuOpen ||','GUI.PauseMenuOpen || GUI.SettingsMenuOpen || Inventory.AmountPopupOpen ||')
@@ -290,10 +289,6 @@ jobs:
               <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
               <AndroidLinkMode>None</AndroidLinkMode>
               <RunAOTCompilation>false</RunAOTCompilation>
-              <!-- experiment: the CoreCLR engine instead of Mono; delete this line to go back -->
-              <UseMonoRuntime>false</UseMonoRuntime>
-              <!-- the build tools cannot precompile this for Android, so let the phone compile while running -->
-              <PublishReadyToRun>false</PublishReadyToRun>
             </PropertyGroup>
             <ItemGroup>
               <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
@@ -301,8 +296,6 @@ jobs:
               <AndroidJavaSource Include="java/*.java" Bind="false" />
               <ProjectReference Include="../Libraries/MonoGame.Framework/Src/MonoGame.Framework/MonoGame.Framework.Linux.NetStandard.csproj" />
               <ProjectReference Include="../Barotrauma/BarotraumaClient/LinuxClient.csproj" AdditionalProperties="Configuration=Release;Platform=AnyCPU" />
-              <ProjectReference Include="../Libraries/BarotraumaLibs/EosInterface/EosInterface.csproj" AdditionalProperties="Configuration=Release;Platform=AnyCPU" />
-              <ProjectReference Include="../Libraries/BarotraumaLibs/BarotraumaCore/BarotraumaCore.csproj" AdditionalProperties="Configuration=Release;Platform=AnyCPU" />
             </ItemGroup>
           </Project>
           END
@@ -963,18 +956,6 @@ jobs:
               static void Run()
               {
                   const string dir = "/sdcard/Barotrauma";
-                  System.Runtime.Loader.AssemblyLoadContext.Default.Resolving += (context, name) =>
-                  {
-                      try
-                      {
-                          using var asset = instance.Assets.Open(name.Name + ".dll");
-                          var copy = new System.IO.MemoryStream();
-                          asset.CopyTo(copy);
-                          copy.Position = 0;
-                          return context.LoadFromStream(copy);
-                      }
-                      catch (Java.IO.IOException) { return null; }
-                  };
                   try
                   {
                       if (!Android.OS.Environment.IsExternalStorageManager)
@@ -1029,13 +1010,7 @@ jobs:
           cp al-build/libopenal.so app/libs/arm64-v8a/
           $NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang \
             -shared -fPIC main.c -o app/libs/arm64-v8a/libmain.so
-      - run: |
-          dotnet build app -c Release -m:1
-          mkdir -p app/Assets
-          ls app/bin/Release/net10.0-android/*.dll
-          cp app/bin/Release/net10.0-android/*.dll app/Assets/
-          test -f app/Assets/BarotraumaCore.dll
-          dotnet build app -c Release -m:1
+      - run: dotnet build app -c Release -m:1
       - uses: actions/upload-artifact@v4
         with:
           name: game-code-apk
