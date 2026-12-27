@@ -240,11 +240,19 @@ jobs:
           def swap(a,b):
               global s
               assert s.count(a.encode())==1,a; s=s.replace(a.encode(),b.encode())
-          swap('public static void UpdateAll(float deltaTime, Camera cam)','public static bool ItemSaver = System.IO.File.Exists("itemsaver.txt"); private static int itemStep; public static string TopItems = "measuring..."; private static readonly System.Collections.Generic.Dictionary<string, (long ticks, int calls)> itemTimes = new(); static void ItemTime(Item item, long start) { string key = item.Prefab.Identifier.Value; itemTimes.TryGetValue(key, out var t); itemTimes[key] = (t.ticks + System.Diagnostics.Stopwatch.GetTimestamp() - start, t.calls + 1); }\n        public static void UpdateAll(float deltaTime, Camera cam)')
-          swap('Item lastUpdatedItem = null;','Item lastUpdatedItem = null; itemStep++; if (itemStep % 120 == 0) { TopItems = string.Join("\\n", itemTimes.OrderByDescending(p => p.Value.ticks).Take(8).Select(p => $"{p.Key} x{p.Value.calls / 120}: {p.Value.ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / 120:0.00} ms")); itemTimes.Clear(); }')
-          swap('item.Update(deltaTime, cam);','long t0 = System.Diagnostics.Stopwatch.GetTimestamp(); if (ItemSaver && item.body == null && item.ParentInventory == null && item.GetComponent<Barotrauma.Items.Components.Door>() == null && item.GetComponent<Barotrauma.Items.Components.Turret>() == null) { if (((item.ID + itemStep) & 1) == 0) { item.Update(deltaTime * 2, cam); } } else { item.Update(deltaTime, cam); } ItemTime(item, t0);')
+          swap('public static void UpdateAll(float deltaTime, Camera cam)','public static bool ItemSaver = System.IO.File.Exists("itemsaver.txt"); private static int itemStep;\n        public static void UpdateAll(float deltaTime, Camera cam)')
+          swap('Item lastUpdatedItem = null;','Item lastUpdatedItem = null; itemStep++;')
+          swap('item.Update(deltaTime, cam);','if (ItemSaver && item.body == null && item.ParentInventory == null && item.GetComponent<Barotrauma.Items.Components.Door>() == null && item.GetComponent<Barotrauma.Items.Components.Turret>() == null) { if (((item.ID + itemStep) & 1) == 0) { item.Update(deltaTime * 2, cam); } } else { item.Update(deltaTime, cam); }')
           open(p,'wb').write(s)
-          game('GUI/GUI.cs','float x = 400;','float x = 400; DrawString(spriteBatch, new Vector2(900, startY), "Top items (per step)\\n" + MapEntity.TopItems, Color.Yellow, Color.Black * 0.6f, font: GUIStyle.SmallFont);')
+          # Android cannot open folders or files this way; do nothing instead of crashing
+          game('Utils/ToolBox.cs','Process.Start(startInfo);','try { Process.Start(startInfo); } catch (System.Exception) { }')
+          # some game libraries are marked PC-only (x64); CoreCLR refuses to load those on a phone
+          import glob
+          for p in glob.glob('Libraries/**/*.csproj', recursive=True):
+              s=open(p,'rb').read()
+              if b'<PlatformTarget>x64</PlatformTarget>' in s:
+                  open(p,'wb').write(s.replace(b'<PlatformTarget>x64</PlatformTarget>',b'<PlatformTarget>AnyCPU</PlatformTarget>')); print('AnyCPU:',p)
+          game('GUI/GUI.cs','float x = 400;','float x = 400; DrawString(spriteBatch, new Vector2(900, startY), "Engine: " + (System.Type.GetType("Mono.Runtime") != null ? "Mono" : "CoreCLR"), Color.Yellow, Color.Black * 0.6f, font: GUIStyle.SmallFont);')
           game('GameMain.cs','GUI.PauseMenuOpen || GUI.SettingsMenuOpen ||','GUI.PauseMenuOpen || GUI.SettingsMenuOpen || Inventory.AmountPopupOpen ||')
           game('GameMain.cs','Assembly.GetEntryAssembly().GetName().Version','typeof(GameMain).Assembly.GetName().Version')
           game('Program.cs','            setLinuxEnv();','')
@@ -288,6 +296,9 @@ jobs:
               <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
               <AndroidLinkMode>None</AndroidLinkMode>
               <RunAOTCompilation>false</RunAOTCompilation>
+              <!-- experiment: CoreCLR; delete these two lines to go back to Mono -->
+              <UseMonoRuntime>false</UseMonoRuntime>
+              <PublishReadyToRun>false</PublishReadyToRun>
             </PropertyGroup>
             <ItemGroup>
               <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
