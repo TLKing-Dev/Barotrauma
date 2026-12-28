@@ -246,6 +246,13 @@ jobs:
           open(p,'wb').write(s)
           # Android cannot open folders or files this way; do nothing instead of crashing
           game('Utils/ToolBox.cs','Process.Start(startInfo);','try { Process.Start(startInfo); } catch (System.Exception) { }')
+          # some game libraries are marked PC-only (x64); CoreCLR refuses to load those on a phone
+          import glob
+          for p in glob.glob('Libraries/**/*.csproj', recursive=True):
+              s=open(p,'rb').read()
+              if b'<PlatformTarget>x64</PlatformTarget>' in s:
+                  open(p,'wb').write(s.replace(b'<PlatformTarget>x64</PlatformTarget>',b'<PlatformTarget>AnyCPU</PlatformTarget>')); print('AnyCPU:',p)
+          game('GUI/GUI.cs','float x = 400;','float x = 400; DrawString(spriteBatch, new Vector2(900, startY), "Engine: " + (System.Type.GetType("Mono.Runtime") != null ? "Mono" : "CoreCLR"), Color.Yellow, Color.Black * 0.6f, font: GUIStyle.SmallFont);')
           game('GameMain.cs','GUI.PauseMenuOpen || GUI.SettingsMenuOpen ||','GUI.PauseMenuOpen || GUI.SettingsMenuOpen || Inventory.AmountPopupOpen ||')
           game('GameMain.cs','Assembly.GetEntryAssembly().GetName().Version','typeof(GameMain).Assembly.GetName().Version')
           game('Program.cs','            setLinuxEnv();','')
@@ -289,6 +296,9 @@ jobs:
               <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
               <AndroidLinkMode>None</AndroidLinkMode>
               <RunAOTCompilation>false</RunAOTCompilation>
+              <!-- experiment: CoreCLR; delete these two lines to go back to Mono -->
+              <UseMonoRuntime>false</UseMonoRuntime>
+              <PublishReadyToRun>false</PublishReadyToRun>
             </PropertyGroup>
             <ItemGroup>
               <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
