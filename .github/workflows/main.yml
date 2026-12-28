@@ -27,17 +27,17 @@ jobs:
           sub('Graphics/States/RasterizerState.OpenGL.cs','#if WINDOWS || DESKTOPGL','#if (WINDOWS || DESKTOPGL) && !GLES')
           p='Barotrauma/BarotraumaClient/LinuxClient.csproj'
           s=open(p,'rb').read()
-          for a,b in [(b'<OutputType>WinExe</OutputType>',b'<OutputType>Library</OutputType>'),
-                      (b'<PlatformTarget>x64</PlatformTarget>',b'<PlatformTarget>AnyCPU</PlatformTarget>'),
-                      (b'<Import Project="../BarotraumaShared/DeployGameAnalytics.props" />',b''),
-                      (b'<Import Project="../BarotraumaShared/BuildDLC.props" />',b'')]:
+          for a,b in [(b'\x3cOutputType\x3eWinExe\x3c/OutputType\x3e',b'\x3cOutputType\x3eLibrary\x3c/OutputType\x3e'),
+                      (b'\x3cPlatformTarget\x3ex64\x3c/PlatformTarget\x3e',b'\x3cPlatformTarget\x3eAnyCPU\x3c/PlatformTarget\x3e'),
+                      (b'\x3cImport Project="../BarotraumaShared/DeployGameAnalytics.props" /\x3e',b''),
+                      (b'\x3cImport Project="../BarotraumaShared/BuildDLC.props" /\x3e',b'')]:
               assert a in s or b'BuildDLC' in a,a
               s=s.replace(a,b)
           open(p,'wb').write(s)
           def game(f,a,b):
               p='Barotrauma/BarotraumaClient/ClientSource/'+f; s=open(p,'rb').read(); assert a.encode() in s,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
           game('Utils/TextureLoader.cs','CompressTextures && compress','CompressTextures && compress && System.OperatingSystem.IsWindows()')
-          game('Events/EventActions/ConversationAction.cs','Sum(c => c.Rect.Height);','Sum(c => c.Rect.Height < 100000 ? c.Rect.Height : c.RectTransform.MinSize.Y);')
+          game('Events/EventActions/ConversationAction.cs','Sum(c =\x3e c.Rect.Height);','Sum(c =\x3e c.Rect.Height \x3c 100000 ? c.Rect.Height : c.RectTransform.MinSize.Y);')
           touch = """// Shared with the on-screen controls: { moved x, moved y, tapped, touchpad on, finger x, finger y, jump to finger, dragging }
                   private static float[] pad;
                   private static float padX, padY;
@@ -60,12 +60,12 @@ jobs:
                       {
                           lock (pad)
                           {
-                              if (pad[3] > 0)
+                              if (pad[3] \x3e 0)
                               {
                                   float speed = GameMain.GraphicsHeight * 1.4f;
                                   padX = System.Math.Clamp(padX + pad[0] * speed, 0, GameMain.GraphicsWidth - 1);
                                   padY = System.Math.Clamp(padY + pad[1] * speed, 0, GameMain.GraphicsHeight - 1);
-                                  if (pad[6] > 0)
+                                  if (pad[6] \x3e 0)
                         {
                             padX = System.Math.Clamp(pad[4] * GameMain.GraphicsWidth, 0, GameMain.GraphicsWidth - 1);
                             padY = System.Math.Clamp(pad[5] * GameMain.GraphicsHeight, 0, GameMain.GraphicsHeight - 1);
@@ -79,17 +79,17 @@ jobs:
                                   padX = x;
                                   padY = y;
                               }
-                              if (pad[2] > 0) { tapping = true; tapStart = System.Environment.TickCount; }
-                              if (pad[7] > 0 && !dragging) { dragStart = System.Environment.TickCount; }
-                    dragging = pad[7] > 0;
+                              if (pad[2] \x3e 0) { tapping = true; tapStart = System.Environment.TickCount; }
+                              if (pad[7] \x3e 0 && !dragging) { dragStart = System.Environment.TickCount; }
+                    dragging = pad[7] \x3e 0;
                     pad[0] = pad[1] = pad[2] = pad[6] = 0;
                           }
                       }
                       bool aiming = keys.IsKeyDown(Keys.F10);
-            if (!aiming && dragging && System.Environment.TickCount - dragStart >= 60) { click = true; }
+            if (!aiming && dragging && System.Environment.TickCount - dragStart \x3e= 60) { click = true; }
             if (tapping)
                       {
-                          if (System.Environment.TickCount - tapStart < 80) { click |= !aiming; }
+                          if (System.Environment.TickCount - tapStart \x3c 80) { click |= !aiming; }
                           else { tapping = false; }
                       }
                       return new MouseState(x, y, m.ScrollWheelValue,
@@ -108,14 +108,14 @@ jobs:
                   {
                       new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "Cheats")
                       {
-                          OnClicked = (btn, obj) => { Cheats.Open(); return false; }
+                          OnClicked = (btn, obj) =\x3e { Cheats.Open(); return false; }
                       };
                   }
               }
                       {
                           new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: MapEntity.ItemSaver ? "Item Saver: On" : "Item Saver: Off")
                           {
-                              OnClicked = (btn, obj) =>
+                              OnClicked = (btn, obj) =\x3e
                               {
                                   MapEntity.ItemSaver = !MapEntity.ItemSaver;
                                   if (MapEntity.ItemSaver) { System.IO.File.WriteAllText("itemsaver.txt", "on"); }
@@ -126,11 +126,11 @@ jobs:
                           };
                           new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "FPS Info")
                           {
-                              OnClicked = (btn, obj) => { GameMain.ShowPerf = !GameMain.ShowPerf; return false; }
+                              OnClicked = (btn, obj) =\x3e { GameMain.ShowPerf = !GameMain.ShowPerf; return false; }
                           };
                           new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "Touch Controls")
                           {
-                              OnClicked = (btn, obj) =>
+                              OnClicked = (btn, obj) =\x3e
                               {
                                   (System.AppContext.GetData("editControls") as System.Action)?.Invoke();
                                   return false;
@@ -149,26 +149,24 @@ jobs:
 
           namespace Barotrauma
           {
-              // "How many?" popup for stacks, used while the PICK button is on.
               partial class Inventory
               {
-                  private static List<Item> pendingDrop;
+                  private static List\x3cItem\x3e pendingDrop;
                   private static SlotReference pendingSlot;
                   private static bool splitChosen;
                   private static GUIMessageBox amountPopup;
 
-                  // The game pauses while this is true (single player only).
-                  public static bool AmountPopupOpen => amountPopup != null && GUIMessageBox.MessageBoxes.Contains(amountPopup);
+                  public static bool AmountPopupOpen =\x3e amountPopup != null && GUIMessageBox.MessageBoxes.Contains(amountPopup);
 
-                  private static bool Picking => System.AppContext.GetData("take") as string == "PICK";
+                  private static bool Picking =\x3e System.AppContext.GetData("take") as string == "PICK";
 
                   private static bool AskSplitForDrop()
                   {
-                      if (!Picking || DraggingItems.Count < 2) { return false; }
+                      if (!Picking || DraggingItems.Count \x3c 2) { return false; }
                       var slot = selectedSlot;
                       var items = DraggingItems.ToList();
                       DraggingItems.Clear();
-                      AskAmount(items, chosen => { pendingDrop = chosen; pendingSlot = slot; });
+                      AskAmount(items, chosen =\x3e { pendingDrop = chosen; pendingSlot = slot; });
                       return true;
                   }
 
@@ -177,3 +175,4 @@ jobs:
                       if (pendingDrop == null) { return false; }
                       DraggingItems.Clear();
                       DraggingItems.AddRange(pendingDrop);
+                      selectedSlot = pendingSlot;
