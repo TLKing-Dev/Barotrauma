@@ -103,6 +103,15 @@ jobs:
           editbutton = """private void CreateBottomButtons()
                   {
                       if (true) // main menu and pause menu
+              {
+                  if (Cheats.Available)
+                  {
+                      new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "Cheats")
+                      {
+                          OnClicked = (btn, obj) => { Cheats.Open(); return false; }
+                      };
+                  }
+              }
                       {
                           new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: MapEntity.ItemSaver ? "Item Saver: On" : "Item Saver: Off")
                           {
@@ -222,6 +231,122 @@ jobs:
           """
           open('Barotrauma/BarotraumaClient/ClientSource/Items/SplitStack.cs','w').write(split)
 
+          cheats = r"""using Microsoft.Xna.Framework;
+
+          namespace Barotrauma
+          {
+              // Single player cheat menu, opened from Settings. Each button runs the game's own console command.
+              static class Cheats
+              {
+                  private enum Page { Groups, Core, SubPower, Campaign }
+
+                  private static GUIMessageBox box;
+                  private static int money = 10000;
+
+                  // The game pauses while this is true.
+                  public static bool MenuOpen => box != null && GUIMessageBox.MessageBoxes.Contains(box);
+
+                  public static bool Available => GameMain.NetworkMember == null && GameMain.GameSession != null && Submarine.MainSub != null;
+
+                  public static void Open()
+                  {
+                      GUI.SettingsMenuOpen = false;
+                      if (GUI.PauseMenuOpen) { GUI.TogglePauseMenu(); }
+                      Show(Page.Groups);
+                  }
+
+                  private static void Run(string command)
+                  {
+                      if (!DebugConsole.CheatsEnabled || GameMain.GameSession?.Campaign is { CheatsEnabled: false })
+                      {
+                          DebugConsole.ExecuteCommand("enablecheats");
+                      }
+                      DebugConsole.ExecuteCommand(command);
+                  }
+
+                  private static void Show(Page page)
+                  {
+                      box?.Close();
+                      string title = page switch
+                      {
+                          Page.Core => "Core cheats",
+                          Page.SubPower => "Sub & Power",
+                          Page.Campaign => "Teleport & campaign",
+                          _ => "Cheats"
+                      };
+                      box = new GUIMessageBox(title, "", new LocalizedString[] { page == Page.Groups ? "Close" : "Back" }, new Vector2(0.4f, 0.7f));
+                      box.Buttons[0].OnClicked = (b, o) =>
+                      {
+                          if (page == Page.Groups) { box.Close(); } else { Show(Page.Groups); }
+                          return true;
+                      };
+
+                      switch (page)
+                      {
+                          case Page.Groups:
+                              Add("Core cheats", () => Show(Page.Core));
+                              Add("Sub & Power", () => Show(Page.SubPower));
+                              Add("Teleport & campaign", () => Show(Page.Campaign));
+                              break;
+                          case Page.Core:
+                              Toggle("God mode", () => Character.Controlled?.GodMode ?? false, "godmode");
+                              Toggle("Sub god mode", () => Submarine.MainSub?.GodMode ?? false, "godmode_mainsub");
+                              break;
+                          case Page.SubPower:
+                              Action("Fix walls / hull", "fixwalls");
+                              Action("Fix all items", "fixitems");
+                              Action("Fill oxygen", "oxygen");
+                              Action("Power up reactor", "power");
+                              break;
+                          case Page.Campaign:
+                              Money();
+                              break;
+                      }
+                  }
+
+                  private static GUIButton Add(string text, System.Action clicked)
+                  {
+                      var button = new GUIButton(new RectTransform(new Vector2(1f, 0.14f), box.Content.RectTransform), text);
+                      button.OnClicked = (b, o) => { clicked(); return true; };
+                      return button;
+                  }
+
+                  private static void Toggle(string name, System.Func<bool> isOn, string command)
+                  {
+                      string Label() => name + (isOn() ? ": ON" : ": OFF");
+                      GUIButton button = null;
+                      button = Add(Label(), () => { Run(command); button.Text = Label(); });
+                  }
+
+                  private static void Action(string name, string command)
+                  {
+                      GUIButton button = null;
+                      button = Add(name, () => { Run(command); button.Text = name + " - done"; });
+                  }
+
+                  private static void Money()
+                  {
+                      if (GameMain.GameSession?.Campaign == null)
+                      {
+                          new GUITextBlock(new RectTransform(new Vector2(1f, 0.2f), box.Content.RectTransform), "Money only works in a campaign.", textAlignment: Alignment.Center, wrap: true);
+                          return;
+                      }
+                      var label = new GUITextBlock(new RectTransform(new Vector2(1f, 0.14f), box.Content.RectTransform), $"{money} mk", textAlignment: Alignment.Center);
+                      var slider = new GUIScrollBar(new RectTransform(new Vector2(1f, 0.14f), box.Content.RectTransform), barSize: 0.1f, style: "GUISlider");
+                      slider.BarScroll = (money - 1000) / 99000f;
+                      slider.OnMoved = (bar, scroll) =>
+                      {
+                          money = (1 + (int)System.Math.Round(scroll * 99)) * 1000;
+                          label.Text = $"{money} mk";
+                          return true;
+                      };
+                      GUIButton give = null;
+                      give = Add("Add money", () => { Run($"money {money}"); give.Text = $"Added {money} mk"; });
+                  }
+              }
+          }
+          """
+          open('Barotrauma/BarotraumaClient/ClientSource/Cheats.cs','w').write(cheats)
           def edit(f,a,b):
               p='Barotrauma/BarotraumaClient/ClientSource/Items/'+f; s=open(p,'rb').read(); assert s.count(a.encode())==1,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
           edit('Inventory.cs','DraggingItems.Any() && PlayerInput.PrimaryMouseButtonReleased()','DraggingItems.Any() && (resumed || PlayerInput.PrimaryMouseButtonReleased())')
@@ -253,7 +378,7 @@ jobs:
               if b'<PlatformTarget>x64</PlatformTarget>' in s:
                   open(p,'wb').write(s.replace(b'<PlatformTarget>x64</PlatformTarget>',b'<PlatformTarget>AnyCPU</PlatformTarget>')); print('AnyCPU:',p)
           game('GUI/GUI.cs','float x = 400;','float x = 400; DrawString(spriteBatch, new Vector2(900, startY), "Engine: " + (System.Type.GetType("Mono.Runtime") != null ? "Mono" : "CoreCLR"), Color.Yellow, Color.Black * 0.6f, font: GUIStyle.SmallFont);')
-          game('GameMain.cs','GUI.PauseMenuOpen || GUI.SettingsMenuOpen ||','GUI.PauseMenuOpen || GUI.SettingsMenuOpen || Inventory.AmountPopupOpen ||')
+          game('GameMain.cs','GUI.PauseMenuOpen || GUI.SettingsMenuOpen ||','GUI.PauseMenuOpen || GUI.SettingsMenuOpen || Inventory.AmountPopupOpen || Cheats.MenuOpen ||')
           game('GameMain.cs','Assembly.GetEntryAssembly().GetName().Version','typeof(GameMain).Assembly.GetName().Version')
           game('Program.cs','            setLinuxEnv();','')
           game('Program.cs','Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly().Location);','System.IO.Directory.GetCurrentDirectory();')
