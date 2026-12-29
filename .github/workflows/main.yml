@@ -247,10 +247,9 @@ jobs:
 
                   private enum Tool { None, Water, Fire, Explosion, Teleport, Upgrade }
                   private static Tool tool;
-                  private static int mode; // water and fire: 1 = add, -1 = remove, 0 = off
-                  private static GUILayoutGroup bar;
-                  private static GUIButton addButton, removeButton;
-                  private static float fireTimer; private static float armDelay;
+                  private static float fireTimer;
+                  // Shared with the on-screen controls: { active tool, water/fire mode, action pressed }
+                  private static int[] Keys => System.AppContext.GetData("cheat") as int[];
                   private static MapEntity upgradeTarget;
 
                   private static GUIMessageBox box;
@@ -393,64 +392,28 @@ jobs:
                   private static void StartTool(Tool wanted)
                   {
                       Enable();
-                      tool = wanted; armDelay = 0.3f; // so the tap that picked the tool does nothing
-                      mode = 0;
-                      addButton = removeButton = null;
-                      bar = new GUILayoutGroup(new RectTransform(new Vector2(0.36f, 0.09f), GUI.Canvas, Anchor.TopCenter) { RelativeOffset = new Vector2(0f, 0.18f) }, isHorizontal: true) { Stretch = true, RelativeSpacing = 0.02f };
-                      if (tool is Tool.Water or Tool.Fire)
-                      {
-                          string what = tool == Tool.Water ? "water" : "fire";
-                          addButton = BarButton(0.4f, "ADD " + what, () => SetMode(1));
-                          removeButton = BarButton(0.4f, "REMOVE " + what, () => SetMode(-1));
-                      }
-                      else
-                      {
-                          string hint = tool switch
-                          {
-                              Tool.Explosion => "Tap to blast",
-                              Tool.Teleport => "Tap the destination",
-                              _ => "Tap an item or wall"
-                          };
-                          new GUITextBlock(new RectTransform(new Vector2(0.8f, 1f), bar.RectTransform), hint, textAlignment: Alignment.Center);
-                      }
-                      BarButton(0.16f, "X", StopTool);
-                  }
-
-                  private static GUIButton BarButton(float width, string text, System.Action clicked)
-                  {
-                      var button = new GUIButton(new RectTransform(new Vector2(width, 1f), bar.RectTransform), text);
-                      button.OnClicked = (b, o) => { clicked(); return true; };
-                      return button;
-                  }
-
-                  private static void SetMode(int wanted)
-                  {
-                      mode = mode == wanted ? 0 : wanted;
-                      addButton.Selected = mode == 1;
-                      removeButton.Selected = mode == -1;
+                      if (Keys is not int[] keys) { return; }
+                      tool = wanted;
+                      keys[1] = keys[2] = 0; // always starts switched off
+                      keys[0] = (int)wanted;
                   }
 
                   private static void StopTool()
                   {
                       tool = Tool.None;
-                      mode = 0;
-                      bar = null;
-                  }
-
-                  public static void AddToolsToGUI()
-                  {
-                      if (tool != Tool.None) { bar?.AddToGUIUpdateList(order: 1); }
+                      if (Keys is int[] keys) { keys[0] = keys[1] = keys[2] = 0; }
                   }
 
                   public static void UpdateTool(float deltaTime)
                   {
                       if (tool == Tool.None) { return; }
-                      if (!Available) { StopTool(); return; }
-                      if (armDelay > 0f) { armDelay -= deltaTime; return; }
-                      if (GUI.MouseOn != null || MenuOpen) { return; }
-
+                      var keys = Keys;
+                      if (!Available || keys == null || keys[0] == 0) { StopTool(); return; }
+                      bool pressed = keys[2] == 1;
+                      keys[2] = 0;
+                      if (MenuOpen) { return; }
+                      int mode = keys[1];
                       Vector2 position = Screen.Selected.Cam.ScreenToWorld(PlayerInput.MousePosition);
-                      bool tapped = PlayerInput.PrimaryMouseButtonClicked();
                       switch (tool)
                       {
                           case Tool.Water:
@@ -473,13 +436,13 @@ jobs:
                               }
                               break;
                           case Tool.Explosion:
-                              if (tapped) { new Explosion(500f, 10f, 50f, 20f, 100f, 0f, 50f).Explode(position, null); }
+                              if (pressed) { new Explosion(500f, 10f, 50f, 20f, 100f, 0f, 50f).Explode(position, null); }
                               break;
                           case Tool.Teleport:
-                              if (tapped) { Submarine.MainSub.SetPosition(position); StopTool(); }
+                              if (pressed) { Submarine.MainSub.SetPosition(position); StopTool(); }
                               break;
                           case Tool.Upgrade:
-                              if (!tapped) { break; }
+                              if (!pressed) { break; }
                               upgradeTarget = Item.ItemList.Cast<MapEntity>().Concat(Structure.WallList)
                                   .Where(e => !e.Removed && !e.HiddenInGame && Submarine.RectContains(e.WorldRect, position) && Options(e).Any())
                                   .OrderBy(e => e is Item ? 0 : 1).ThenBy(e => e.WorldRect.Width * e.WorldRect.Height)
@@ -631,8 +594,7 @@ jobs:
           open('Barotrauma/BarotraumaClient/ClientSource/Cheats.cs','w').write(cheats)
           # cursor tools: draw their buttons and run them each frame
           import re
-          for f,sig,code in [('BarotraumaClient/ClientSource/Screens/GameScreen.cs','public override void AddToGUIUpdateList()','Cheats.AddToolsToGUI();'),
-                             ('BarotraumaShared/SharedSource/Screens/GameScreen.cs','public override void Update(double deltaTime)','\n#if CLIENT\nCheats.UpdateTool((float)deltaTime);\n#endif\n')]:
+          for f,sig,code in [('BarotraumaShared/SharedSource/Screens/GameScreen.cs','public override void Update(double deltaTime)','\n#if CLIENT\nCheats.UpdateTool((float)deltaTime);\n#endif\n')]:
               q='Barotrauma/'+f; t=open(q,'rb').read()
               t,n=re.subn(re.escape(sig.encode())+rb'\s*\{', lambda m: m.group(0)+b' '+code.encode(), t)
               assert n==1,(f,n)
@@ -900,6 +862,58 @@ jobs:
                   var editor = new ControlEditor(activity, root, items, opacity);
                   System.AppContext.SetData("editControls", new Action(() => activity.RunOnUiThread(editor.Open)));
 
+                  // Cheat tool buttons. Pressing them leaves the pointer where it is.
+                  var cheat = new int[3];
+                  System.AppContext.SetData("cheat", cheat);
+                  var cheatBar = new LinearLayout(activity) { Orientation = Orientation.Horizontal, Visibility = ViewStates.Gone };
+                  Button Key(string text)
+                  {
+                      var b = new Button(activity) { Text = text, Focusable = false, Alpha = 0.9f };
+                      b.Background = new Android.Graphics.Drawables.BitmapDrawable(activity.Resources, Art.Porthole(false));
+                      b.StateListAnimator = null;
+                      b.SetTextColor(Art.Text);
+                      b.SetTypeface(Android.Graphics.Typeface.DefaultBold, Android.Graphics.TypefaceStyle.Bold);
+                      b.SetPadding(0, 0, 0, 0);
+                      b.TextSize = 11;
+                      cheatBar.AddView(b, new LinearLayout.LayoutParams((int)(58 * dp), (int)(58 * dp)));
+                      return b;
+                  }
+                  var add = Key("ADD");
+                  var remove = Key("REMOVE");
+                  var act = Key("");
+                  var close = Key("X");
+                  void Light(Button b, bool on)
+                  {
+                      b.Background = new Android.Graphics.Drawables.BitmapDrawable(activity.Resources, Art.Porthole(on));
+                      b.SetTextColor(on ? Art.Lit : Art.Text);
+                  }
+                  add.Click += (s, e) => { cheat[1] = cheat[1] == 1 ? 0 : 1; };
+                  remove.Click += (s, e) => { cheat[1] = cheat[1] == -1 ? 0 : -1; };
+                  act.Click += (s, e) => { cheat[2] = 1; };
+                  close.Click += (s, e) => { cheat[0] = cheat[1] = cheat[2] = 0; };
+                  var handler = new Android.OS.Handler(Android.OS.Looper.MainLooper);
+                  int shownTool = 0, shownMode = 0;
+                  void Refresh()
+                  {
+                      int toolNow = cheat[0], modeNow = cheat[1];
+                      if (toolNow != shownTool || modeNow != shownMode)
+                      {
+                          shownTool = toolNow;
+                          shownMode = modeNow;
+                          bool painting = toolNow == 1 || toolNow == 2; // water, fire
+                          cheatBar.Visibility = toolNow == 0 ? ViewStates.Gone : ViewStates.Visible;
+                          add.Visibility = remove.Visibility = painting ? ViewStates.Visible : ViewStates.Gone;
+                          act.Visibility = painting ? ViewStates.Gone : ViewStates.Visible;
+                          add.Text = toolNow == 1 ? "ADD\nWATER" : "ADD\nFIRE";
+                          remove.Text = toolNow == 1 ? "DRAIN" : "PUT OUT";
+                          act.Text = toolNow == 3 ? "BOOM" : toolNow == 4 ? "GO" : "PICK";
+                          Light(add, modeNow == 1);
+                          Light(remove, modeNow == -1);
+                      }
+                      handler.PostDelayed(Refresh, 100);
+                  }
+                  Refresh();
+                  root.AddView(cheatBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent, GravityFlags.CenterHorizontal | GravityFlags.Top) { TopMargin = (int)(62 * dp) });
                   activity.AddContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
               }
 
