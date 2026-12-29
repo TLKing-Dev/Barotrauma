@@ -654,6 +654,13 @@ jobs:
           fix(sdl,'_keys.Remove(key);','if (key == Microsoft.Xna.Framework.Input.Keys.Escape) { _escUp = Environment.TickCount; _escHeld = true; } else { _keys.Remove(key); }')
           fix(sdl,'Game.Tick();','Game.Tick();\n                if (_escHeld && Environment.TickCount - _escUp > 100) { _keys.Remove(Microsoft.Xna.Framework.Input.Keys.Escape); _escHeld = false; }')
           fix(sdl,'public override void RunLoop()','int _escUp;\n        bool _escHeld;\n\n        public override void RunLoop()')
+          # Android has no AssemblyDependencyResolver: look for a plugin's libraries in its own folder instead
+          plc='Barotrauma/BarotraumaShared/SharedSource/Plugins/Loader/PluginLoadContext.cs'
+          fix(plc,'private readonly AssemblyDependencyResolver resolver;','private readonly AssemblyDependencyResolver? resolver;')
+          fix(plc,'resolver = new AssemblyDependencyResolver(mainAssemblyPath);','try { resolver = new AssemblyDependencyResolver(mainAssemblyPath); } catch (System.Exception) { resolver = null; }')
+          fix(plc,'resolver.ResolveAssemblyToPath(AssemblyName.GetAssemblyName(mainAssemblyPath));','resolver?.ResolveAssemblyToPath(AssemblyName.GetAssemblyName(mainAssemblyPath));')
+          fix(plc,'resolver.ResolveAssemblyToPath(assemblyName);','resolver?.ResolveAssemblyToPath(assemblyName);\n            string local = System.IO.Path.Combine(mainAssemblyDir, assemblyName.Name + ".dll");\n            if (resolver == null && System.IO.File.Exists(local)) { assemblyPath = local; }')
+          fix(plc,'resolver.ResolveUnmanagedDllToPath(unmanagedDllName);','resolver?.ResolveUnmanagedDllToPath(unmanagedDllName);')
           END
           python3 patch.py
       - name: Write app files
