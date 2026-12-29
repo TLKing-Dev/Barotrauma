@@ -661,6 +661,12 @@ jobs:
           fix(plc,'resolver.ResolveAssemblyToPath(AssemblyName.GetAssemblyName(mainAssemblyPath));','resolver?.ResolveAssemblyToPath(AssemblyName.GetAssemblyName(mainAssemblyPath));')
           fix(plc,'resolver.ResolveAssemblyToPath(assemblyName);','resolver?.ResolveAssemblyToPath(assemblyName);\n            string local = System.IO.Path.Combine(mainAssemblyDir, assemblyName.Name + ".dll");\n            if (resolver == null && System.IO.File.Exists(local)) { assemblyPath = local; }')
           fix(plc,'resolver.ResolveUnmanagedDllToPath(unmanagedDllName);','resolver?.ResolveUnmanagedDllToPath(unmanagedDllName);')
+          # load plugin files by their full path, and show why a load fails
+          pl='Barotrauma/BarotraumaShared/SharedSource/Plugins/Loader/PluginLoader.cs'
+          s=open(pl,'rb').read()
+          s,n=re.subn(rb'LoadFromAssemblyPath\((pluginInfo(?:File\.MainPluginInfo)?\.AssemblyPath\.FullPath)\)', rb'LoadFromAssemblyPath(System.IO.Path.GetFullPath(\1))', s); assert n==2,n
+          s,n=re.subn(rb'catch \(Exception\)(\s*\{\s*)(return PluginLoadResult\.AssemblyFailedToLoad;)', rb'catch (Exception loadError)\1DebugConsole.ThrowError("Plugin load error: " + loadError.ToString()); \2', s); assert n==2,n
+          open(pl,'wb').write(s)
           END
           python3 patch.py
       - name: Write app files
