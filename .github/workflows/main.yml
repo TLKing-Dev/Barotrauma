@@ -692,6 +692,11 @@ jobs:
           fix(plc,'resolver.ResolveAssemblyToPath(AssemblyName.GetAssemblyName(mainAssemblyPath));','resolver?.ResolveAssemblyToPath(AssemblyName.GetAssemblyName(mainAssemblyPath));')
           fix(plc,'resolver.ResolveAssemblyToPath(assemblyName);','resolver?.ResolveAssemblyToPath(assemblyName);\n            string local = System.IO.Path.Combine(mainAssemblyDir, assemblyName.Name + ".dll");\n            if (resolver == null && System.IO.File.Exists(local)) { assemblyPath = local; }')
           fix(plc,'resolver.ResolveUnmanagedDllToPath(unmanagedDllName);','resolver?.ResolveUnmanagedDllToPath(unmanagedDllName);')
+          # also write every console message to console-log.txt
+          dc='Barotrauma/BarotraumaShared/SharedSource/DebugConsole.cs'
+          s=open(dc,'rb').read()
+          s,n=re.subn(rb'(private static void NewMessage\(string msg, Color color, bool isCommand, bool isError\)\s*\{\s*if \(string\.IsNullOrEmpty\(msg\)\) \{ return; \})', rb'\1 try { System.IO.File.AppendAllText("console-log.txt", msg + System.Environment.NewLine); } catch (System.Exception) { }', s); assert n==1,n
+          open(dc,'wb').write(s)
           # load plugin files by their full path, and show why a load fails
           pl='Barotrauma/BarotraumaShared/SharedSource/Plugins/Loader/PluginLoader.cs'
           s=open(pl,'rb').read()
@@ -876,6 +881,7 @@ jobs:
                   Hold("HEAL", Keycode.H, GravityFlags.Right, 258, 16);
                   Hold("RAG", Keycode.Space, GravityFlags.Right, 21, 23);
                   Hold("CMD", Keycode.C, GravityFlags.Right, 187, 14);
+                  Hold("LOG", Keycode.F3, GravityFlags.Left, 195, -14);
 
                   var amount = Make("ALL", GravityFlags.Left, 142, -13);
                   buttons.Add(amount);
