@@ -231,14 +231,19 @@ jobs:
           """
           open('Barotrauma/BarotraumaClient/ClientSource/Items/SplitStack.cs','w').write(split)
 
-          cheats = r"""using Microsoft.Xna.Framework;
+          cheats = r"""using System.Collections.Generic;
+          using System.Linq;
+          using Microsoft.Xna.Framework;
 
           namespace Barotrauma
           {
               // Single player cheat menu, opened from Settings. Each button runs the game's own console command.
               static class Cheats
               {
-                  private enum Page { Groups, Core, SubPower, Campaign }
+                  private enum Page { Groups, Core, God, Heal, Revive, SkillCrew, Skills, SubPower, Campaign }
+
+                  private static Character skillTarget;
+                  private static GUIListBox list;
 
                   private static GUIMessageBox box;
                   private static int money = 10000;
@@ -257,11 +262,16 @@ jobs:
 
                   private static void Run(string command)
                   {
+                      Enable();
+                      DebugConsole.ExecuteCommand(command);
+                  }
+
+                  private static void Enable()
+                  {
                       if (!DebugConsole.CheatsEnabled || GameMain.GameSession?.Campaign is { CheatsEnabled: false })
                       {
                           DebugConsole.ExecuteCommand("enablecheats");
                       }
-                      DebugConsole.ExecuteCommand(command);
                   }
 
                   private static void Show(Page page)
@@ -270,14 +280,26 @@ jobs:
                       string title = page switch
                       {
                           Page.Core => "Core cheats",
+                          Page.God => "God mode",
+                          Page.Heal => "Heal",
+                          Page.Revive => "Revive",
+                          Page.SkillCrew => "Edit skills",
+                          Page.Skills => skillTarget.Name,
                           Page.SubPower => "Sub & Power",
                           Page.Campaign => "Teleport & campaign",
                           _ => "Cheats"
                       };
                       box = new GUIMessageBox(title, "", new LocalizedString[] { page == Page.Groups ? "Close" : "Back" }, new Vector2(0.4f, 0.7f));
+                      list = new GUIListBox(new RectTransform(new Vector2(1f, 0.75f), box.Content.RectTransform));
+                      Page back = page switch
+                      {
+                          Page.God or Page.Heal or Page.Revive or Page.SkillCrew => Page.Core,
+                          Page.Skills => Page.SkillCrew,
+                          _ => Page.Groups
+                      };
                       box.Buttons[0].OnClicked = (b, o) =>
                       {
-                          if (page == Page.Groups) { box.Close(); } else { Show(Page.Groups); }
+                          if (page == Page.Groups) { box.Close(); } else { Show(back); }
                           return true;
                       };
 
@@ -289,8 +311,43 @@ jobs:
                               Add("Teleport & campaign", () => Show(Page.Campaign));
                               break;
                           case Page.Core:
-                              Toggle("God mode", () => Character.Controlled?.GodMode ?? false, "godmode");
+                              Add("God mode...", () => Show(Page.God));
                               Toggle("Sub god mode", () => Submarine.MainSub?.GodMode ?? false, "godmode_mainsub");
+                              Add("Heal...", () => Show(Page.Heal));
+                              Add("Revive...", () => Show(Page.Revive));
+                              Add("Edit skills...", () => Show(Page.SkillCrew));
+                              break;
+                          case Page.God:
+                              Info($"Me: {(Character.Controlled?.GodMode == true ? "ON" : "OFF")}   Crew with god mode: {Crew().Count(c => c.GodMode)} / {Crew().Count}");
+                              Add("Only me", () => God(c => c == Character.Controlled));
+                              Add("Whole crew", () => God(c => true));
+                              Add("Turn off for everyone", () => God(c => false));
+                              break;
+                          case Page.Heal:
+                              var hurt = Crew().Where(IsHurt).ToList();
+                              if (hurt.Count == 0) { Info("Nobody needs healing."); break; }
+                              Add("Heal all", () => { foreach (var c in hurt) { Heal(c); } Show(Page.Heal); });
+                              foreach (var c in hurt)
+                              {
+                                  Add($"{c.Name} ({(int)c.HealthPercentage}%)", () => { Heal(c); Show(Page.Heal); });
+                              }
+                              break;
+                          case Page.Revive:
+                              var dead = Dead();
+                              if (dead.Count == 0) { Info("No dead crew to revive."); break; }
+                              foreach (var c in dead)
+                              {
+                                  Add(c.Name, () => { Enable(); c.Revive(); Show(Page.Revive); });
+                              }
+                              break;
+                          case Page.SkillCrew:
+                              foreach (var c in Crew().Where(x => x.Info?.Job != null))
+                              {
+                                  Add($"{c.Name} - {c.Info.Job.Name}", () => { skillTarget = c; Show(Page.Skills); });
+                              }
+                              break;
+                          case Page.Skills:
+                              Skills();
                               break;
                           case Page.SubPower:
                               Action("Fix walls / hull", "fixwalls");
@@ -304,9 +361,84 @@ jobs:
                       }
                   }
 
+                  private static List<Character> Crew()
+                  {
+                      return GameMain.GameSession.CrewManager.GetCharacters()
+                          .Where(c => !c.IsDead && !c.Removed)
+                          .OrderBy(c => c.Name).ToList();
+                  }
+
+                  private static List<Character> Dead()
+                  {
+                      var infos = GameMain.GameSession.CrewManager.GetCharacterInfos().ToList();
+                      return Character.CharacterList
+                          .Where(c => c.IsDead && !c.Removed && c.Info != null && infos.Contains(c.Info))
+                          .OrderBy(c => c.Name).ToList();
+                  }
+
+                  private static bool IsHurt(Character c)
+                  {
+                      return c.CharacterHealth.GetAllAfflictions().Any(a =>
+                          !a.Prefab.IsBuff && a.Strength >= 1f &&
+                          a.Prefab.AfflictionType != "geneticmaterialbuff" && a.Prefab.AfflictionType != "geneticmaterialdebuff");
+                  }
+
+                  private static void Heal(Character c)
+                  {
+                      Enable();
+                      c.SetAllDamage(0f, 0f, 0f);
+                      c.Oxygen = 100f;
+                      c.Bloodloss = 0f;
+                      c.SetStun(0f, true);
+                      c.CharacterHealth.RemoveNegativeAfflictions();
+                  }
+
+                  private static void God(System.Func<Character, bool> wanted)
+                  {
+                      Enable();
+                      var crew = Crew();
+                      if (Character.Controlled != null && !crew.Contains(Character.Controlled)) { crew.Add(Character.Controlled); }
+                      foreach (var c in crew) { c.GodMode = wanted(c); }
+                      Show(Page.God);
+                  }
+
+                  private static void Skills()
+                  {
+                      var target = skillTarget;
+                      Add("Max all skills", () =>
+                      {
+                          Enable();
+                          foreach (var skill in target.Info.Job.GetSkills().ToList()) { target.Info.SetSkillLevel(skill.Identifier, 100f); }
+                          Show(Page.Skills);
+                      });
+                      foreach (var skill in target.Info.Job.GetSkills().ToList())
+                      {
+                          var label = new GUITextBlock(new RectTransform(new Vector2(1f, 0.14f), list.Content.RectTransform), "", textAlignment: Alignment.Center);
+                          void Refresh() => label.Text = $"{skill.DisplayName}: {(int)skill.Level}";
+                          Refresh();
+                          var row = new GUILayoutGroup(new RectTransform(new Vector2(1f, 0.16f), list.Content.RectTransform), isHorizontal: true) { Stretch = true, RelativeSpacing = 0.02f };
+                          foreach (int change in new[] { -10, -1, 1, 10 })
+                          {
+                              var button = new GUIButton(new RectTransform(new Vector2(0.23f, 1f), row.RectTransform), change > 0 ? $"+{change}" : $"{change}");
+                              button.OnClicked = (b, o) =>
+                              {
+                                  Enable();
+                                  target.Info.SetSkillLevel(skill.Identifier, MathHelper.Clamp(skill.Level + change, 0f, 100f));
+                                  Refresh();
+                                  return true;
+                              };
+                          }
+                      }
+                  }
+
+                  private static void Info(string text)
+                  {
+                      new GUITextBlock(new RectTransform(new Vector2(1f, 0.2f), list.Content.RectTransform), text, textAlignment: Alignment.Center, wrap: true);
+                  }
+
                   private static GUIButton Add(string text, System.Action clicked)
                   {
-                      var button = new GUIButton(new RectTransform(new Vector2(1f, 0.14f), box.Content.RectTransform), text);
+                      var button = new GUIButton(new RectTransform(new Vector2(1f, 0.18f), list.Content.RectTransform), text);
                       button.OnClicked = (b, o) => { clicked(); return true; };
                       return button;
                   }
@@ -328,11 +460,11 @@ jobs:
                   {
                       if (GameMain.GameSession?.Campaign == null)
                       {
-                          new GUITextBlock(new RectTransform(new Vector2(1f, 0.2f), box.Content.RectTransform), "Money only works in a campaign.", textAlignment: Alignment.Center, wrap: true);
+                          new GUITextBlock(new RectTransform(new Vector2(1f, 0.2f), list.Content.RectTransform), "Money only works in a campaign.", textAlignment: Alignment.Center, wrap: true);
                           return;
                       }
-                      var label = new GUITextBlock(new RectTransform(new Vector2(1f, 0.14f), box.Content.RectTransform), $"{money} mk", textAlignment: Alignment.Center);
-                      var slider = new GUIScrollBar(new RectTransform(new Vector2(1f, 0.14f), box.Content.RectTransform), barSize: 0.1f, style: "GUISlider");
+                      var label = new GUITextBlock(new RectTransform(new Vector2(1f, 0.14f), list.Content.RectTransform), $"{money} mk", textAlignment: Alignment.Center);
+                      var slider = new GUIScrollBar(new RectTransform(new Vector2(1f, 0.14f), list.Content.RectTransform), barSize: 0.1f, style: "GUISlider");
                       slider.BarScroll = (money - 1000) / 99000f;
                       slider.OnMoved = (bar, scroll) =>
                       {
@@ -347,6 +479,10 @@ jobs:
           }
           """
           open('Barotrauma/BarotraumaClient/ClientSource/Cheats.cs','w').write(cheats)
+          # god mode also clears harm already on a crew member
+          p='Barotrauma/BarotraumaShared/SharedSource/Characters/Health/CharacterHealth.cs'; s=open(p,'rb').read()
+          a=b'UpdateDamageReductions(deltaTime);'; assert s.count(a)==1
+          open(p,'wb').write(s.replace(a,a+b' if (Character.GodMode && Character.IsOnPlayerTeam && afflictions.Keys.Any(x => !x.Prefab.IsBuff && x.Strength > 0)) { RemoveNegativeAfflictions(); }'))
           def edit(f,a,b):
               p='Barotrauma/BarotraumaClient/ClientSource/Items/'+f; s=open(p,'rb').read(); assert s.count(a.encode())==1,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
           edit('Inventory.cs','DraggingItems.Any() && PlayerInput.PrimaryMouseButtonReleased()','DraggingItems.Any() && (resumed || PlayerInput.PrimaryMouseButtonReleased())')
@@ -1146,8 +1282,6 @@ jobs:
           $NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang \
             -shared -fPIC main.c -o app/libs/arm64-v8a/libmain.so
       - run: dotnet build app -c Release -m:1
-      - name: Patch Round 2 Cheats
-        run: python3 -c 'import urllib.request,base64; exec(base64.b64decode("aHA9J0Jhcm90cmF1bWEvQmFyb3RyYXVtYVNoYXJlZC9TaGFyZWRTb3VyY2UvQ2hhcmFjdGVycy9IZWFsdGgvQ2hhcmFjdGVySGVhbHRoLmNzJw0KaHM9b3BlbihocCwncmInKS5yZWFkKCkNCmFzc2VydCBiJ3B1YmxpYyB2b2lkIFVwZGF0ZShmbG9hdCBkZWx0YVRpbWUpJyBpbiBocywgaHANCmhzPWhzLnJlcGxhY2UoYidwdWJsaWMgdm9pZCBVcGRhdGUoZmxvYXQgZGVsdGFUaW1lKVxuICAgICAgICB7JywgYidwdWJsaWMgdm9pZCBVcGRhdGUoZmxvYXQgZGVsdGFUaW1lKVxuICAgICAgICB7XG4gICAgICAgICAgICBpZiAoQ2hhcmFjdGVyICE9IG51bGwgJiYgQ2hhcmFjdGVyLkdvZE1vZGUpIHsgUmVtb3ZlQWxsQWZmbGljdGlvbnMoKTsgcmV0dXJuOyB9JywgMSkNCm9wZW4oaHAsJ3diJykud3JpdGUoaHMpDQo=").decode())'
       - uses: actions/upload-artifact@v4
         with:
           name: game-code-apk
