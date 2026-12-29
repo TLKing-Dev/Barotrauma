@@ -240,10 +240,18 @@ jobs:
               // Single player cheat menu, opened from Settings. Each button runs the game's own console command.
               static class Cheats
               {
-                  private enum Page { Groups, Core, God, Heal, Revive, SkillCrew, Skills, SubPower, Campaign }
+                  private enum Page { Groups, Core, God, Heal, Revive, SkillCrew, Skills, SubPower, Campaign, Upgrade }
 
                   private static Character skillTarget;
                   private static GUIListBox list;
+
+                  private enum Tool { None, Water, Fire, Explosion, Teleport, Upgrade }
+                  private static Tool tool;
+                  private static int mode; // water and fire: 1 = add, -1 = remove, 0 = off
+                  private static GUILayoutGroup bar;
+                  private static GUIButton addButton, removeButton;
+                  private static float fireTimer; private static float armDelay;
+                  private static MapEntity upgradeTarget;
 
                   private static GUIMessageBox box;
                   private static int money = 10000;
@@ -285,6 +293,7 @@ jobs:
                           Page.Revive => "Revive",
                           Page.SkillCrew => "Edit skills",
                           Page.Skills => skillTarget.Name,
+                          Page.Upgrade => upgradeTarget.Name,
                           Page.SubPower => "Sub & Power",
                           Page.Campaign => "Teleport & campaign",
                           _ => "Cheats"
@@ -295,6 +304,7 @@ jobs:
                       {
                           Page.God or Page.Heal or Page.Revive or Page.SkillCrew => Page.Core,
                           Page.Skills => Page.SkillCrew,
+                          Page.Upgrade => Page.Campaign,
                           _ => Page.Groups
                       };
                       box.Buttons[0].OnClicked = (b, o) =>
@@ -354,10 +364,150 @@ jobs:
                               Action("Fix all items", "fixitems");
                               Action("Fill oxygen", "oxygen");
                               Action("Power up reactor", "power");
+                              ToolButton("Water (cursor)", Tool.Water);
+                              ToolButton("Fire (cursor)", Tool.Fire);
+                              ToolButton("Explosion (tap)", Tool.Explosion);
                               break;
                           case Page.Campaign:
                               Money();
+                              ToolButton("Upgrade an item or wall", Tool.Upgrade);
+                              ToolButton("Teleport sub to a tap", Tool.Teleport);
+                              Action("Teleport sub to level start", "teleportsub start");
+                              Action("Teleport sub to level end", "teleportsub end");
                               break;
+                          case Page.Upgrade:
+                              Upgrades();
+                              break;
+                      }
+                  }
+
+                  private static void ToolButton(string name, Tool wanted)
+                  {
+                      Add(name + (tool == wanted ? ": ON" : ""), () =>
+                      {
+                          box.Close();
+                          if (tool == wanted) { StopTool(); } else { StartTool(wanted); }
+                      });
+                  }
+
+                  private static void StartTool(Tool wanted)
+                  {
+                      Enable();
+                      tool = wanted; armDelay = 0.3f; // so the tap that picked the tool does nothing
+                      mode = 0;
+                      addButton = removeButton = null;
+                      bar = new GUILayoutGroup(new RectTransform(new Vector2(0.36f, 0.09f), GUI.Canvas, Anchor.TopCenter) { RelativeOffset = new Vector2(0f, 0.18f) }, isHorizontal: true) { Stretch = true, RelativeSpacing = 0.02f };
+                      if (tool is Tool.Water or Tool.Fire)
+                      {
+                          string what = tool == Tool.Water ? "water" : "fire";
+                          addButton = BarButton(0.4f, "ADD " + what, () => SetMode(1));
+                          removeButton = BarButton(0.4f, "REMOVE " + what, () => SetMode(-1));
+                      }
+                      else
+                      {
+                          string hint = tool switch
+                          {
+                              Tool.Explosion => "Tap to blast",
+                              Tool.Teleport => "Tap the destination",
+                              _ => "Tap an item or wall"
+                          };
+                          new GUITextBlock(new RectTransform(new Vector2(0.8f, 1f), bar.RectTransform), hint, textAlignment: Alignment.Center);
+                      }
+                      BarButton(0.16f, "X", StopTool);
+                  }
+
+                  private static GUIButton BarButton(float width, string text, System.Action clicked)
+                  {
+                      var button = new GUIButton(new RectTransform(new Vector2(width, 1f), bar.RectTransform), text);
+                      button.OnClicked = (b, o) => { clicked(); return true; };
+                      return button;
+                  }
+
+                  private static void SetMode(int wanted)
+                  {
+                      mode = mode == wanted ? 0 : wanted;
+                      addButton.Selected = mode == 1;
+                      removeButton.Selected = mode == -1;
+                  }
+
+                  private static void StopTool()
+                  {
+                      tool = Tool.None;
+                      mode = 0;
+                      bar = null;
+                  }
+
+                  public static void AddToolsToGUI()
+                  {
+                      if (tool != Tool.None) { bar?.AddToGUIUpdateList(order: 1); }
+                  }
+
+                  public static void UpdateTool(float deltaTime)
+                  {
+                      if (tool == Tool.None) { return; }
+                      if (!Available) { StopTool(); return; }
+                      if (armDelay > 0f) { armDelay -= deltaTime; return; }
+                      if (GUI.MouseOn != null || MenuOpen) { return; }
+
+                      Vector2 position = Screen.Selected.Cam.ScreenToWorld(PlayerInput.MousePosition);
+                      bool tapped = PlayerInput.PrimaryMouseButtonClicked();
+                      switch (tool)
+                      {
+                          case Tool.Water:
+                              if (mode != 0 && Hull.FindHull(position) is Hull wet)
+                              {
+                                  wet.WaterVolume = MathHelper.Clamp(wet.WaterVolume + mode * 100000f * deltaTime, 0f, wet.Volume * 1.05f);
+                              }
+                              break;
+                          case Tool.Fire:
+                              fireTimer -= deltaTime;
+                              if (mode == 0 || Hull.FindHull(position) is not Hull room) { break; }
+                              if (mode == -1)
+                              {
+                                  foreach (var fire in room.FireSources.ToList()) { fire.Remove(); }
+                              }
+                              else if (fireTimer <= 0f)
+                              {
+                                  new FireSource(position, room);
+                                  fireTimer = 0.2f;
+                              }
+                              break;
+                          case Tool.Explosion:
+                              if (tapped) { new Explosion(500f, 10f, 50f, 20f, 100f, 0f, 50f).Explode(position, null); }
+                              break;
+                          case Tool.Teleport:
+                              if (tapped) { Submarine.MainSub.SetPosition(position); StopTool(); }
+                              break;
+                          case Tool.Upgrade:
+                              if (!tapped) { break; }
+                              upgradeTarget = Item.ItemList.Cast<MapEntity>().Concat(Structure.WallList)
+                                  .Where(e => !e.Removed && !e.HiddenInGame && Submarine.RectContains(e.WorldRect, position) && Options(e).Any())
+                                  .OrderBy(e => e is Item ? 0 : 1).ThenBy(e => e.WorldRect.Width * e.WorldRect.Height)
+                                  .FirstOrDefault();
+                              if (upgradeTarget != null) { StopTool(); Show(Page.Upgrade); }
+                              break;
+                      }
+                  }
+
+                  private static IEnumerable<UpgradePrefab> Options(MapEntity e)
+                  {
+                      return UpgradePrefab.Prefabs.Where(p => !p.IsDisallowed(e) && p.UpgradeCategories.Any(c => c.CanBeApplied(e, p)));
+                  }
+
+                  private static void Upgrades()
+                  {
+                      var target = upgradeTarget;
+                      foreach (var prefab in Options(target).ToList())
+                      {
+                          int level = target.GetUpgrade(prefab.Identifier)?.Level ?? 0;
+                          int max = prefab.GetMaxLevel(Submarine.MainSub.Info);
+                          var button = Add($"{prefab.Name}: {level} / {max}", () =>
+                          {
+                              if (level >= max) { return; }
+                              target.AddUpgrade(new Upgrade((ISerializableEntity)target, prefab, 1));
+                              Show(Page.Upgrade);
+                          });
+                          button.Enabled = level < max;
                       }
                   }
 
@@ -479,6 +629,14 @@ jobs:
           }
           """
           open('Barotrauma/BarotraumaClient/ClientSource/Cheats.cs','w').write(cheats)
+          # cursor tools: draw their buttons and run them each frame
+          import re
+          for f,sig,code in [('BarotraumaClient/ClientSource/Screens/GameScreen.cs','public override void AddToGUIUpdateList()','Cheats.AddToolsToGUI();'),
+                             ('BarotraumaShared/SharedSource/Screens/GameScreen.cs','public override void Update(double deltaTime)','\n#if CLIENT\nCheats.UpdateTool((float)deltaTime);\n#endif\n')]:
+              q='Barotrauma/'+f; t=open(q,'rb').read()
+              t,n=re.subn(re.escape(sig.encode())+rb'\s*\{', lambda m: m.group(0)+b' '+code.encode(), t)
+              assert n==1,(f,n)
+              open(q,'wb').write(t)
           # god mode also clears harm already on a crew member
           p='Barotrauma/BarotraumaShared/SharedSource/Characters/Health/CharacterHealth.cs'; s=open(p,'rb').read()
           a=b'UpdateDamageReductions(deltaTime);'; assert s.count(a)==1
