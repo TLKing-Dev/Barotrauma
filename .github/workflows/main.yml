@@ -1,10 +1,41 @@
 name: Build
 on: [push, workflow_dispatch]
 jobs:
+  monomod:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - name: Build MonoMod with Android support (unmerged pull request 331)
+        run: |
+          git clone https://github.com/MonoMod/MonoMod.git mm
+          cd mm
+          git fetch origin pull/331/head
+          git checkout 4cd6496b5a05cfb5ff06b11e1ad5951507131b81
+          git submodule update --init
+          jq 'del(.sdk)' global.json > g.json && mv g.json global.json
+          dotnet build src/MonoMod.RuntimeDetour/MonoMod.RuntimeDetour.csproj -c Release -f net8.0 -p:RestoreLockedMode=false -p:TreatWarningsAsErrors=false
+          mkdir ../out
+          for n in Core Utils RuntimeDetour Iced; do
+            f=$(find . -name MonoMod.$n.dll -path '*elease*' -path '*net8.0*' -not -path '*/obj/*' -not -path '*/ref/*' | head -1)
+            test -n "$f" || { echo "error: MonoMod.$n.dll was not built"; find . -name 'MonoMod.*.dll'; exit 1; }
+            cp "$f" ../out/
+          done
+          grep -aq exhelper_android_arm64 ../out/MonoMod.Core.dll || { echo "error: Android helper is missing"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: monomod-android
+          path: out/*.dll
   game-code-apk:
+    needs: monomod
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: monomod-android
+          path: monomod
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
@@ -702,6 +733,16 @@ jobs:
               <ProjectReference Include="../Libraries/MonoGame.Framework/Src/MonoGame.Framework/MonoGame.Framework.Linux.NetStandard.csproj" />
               <ProjectReference Include="../Barotrauma/BarotraumaClient/LinuxClient.csproj" AdditionalProperties="Configuration=Release;Platform=AnyCPU" />
             </ItemGroup>
+            <!-- swap the desktop MonoMod files for the Android-capable ones -->
+            <Target Name="AndroidMonoMod" AfterTargets="ResolveAssemblyReferences">
+              <ItemGroup>
+                <_Swap Include="@(ReferenceCopyLocalPaths)" Condition="'%(Extension)' == '.dll' And Exists('$(MSBuildProjectDirectory)/../monomod/%(Filename).dll')" />
+                <ReferenceCopyLocalPaths Remove="@(_Swap)" />
+                <ReferenceCopyLocalPaths Include="@(_Swap->'$(MSBuildProjectDirectory)/../monomod/%(Filename).dll')" />
+              </ItemGroup>
+              <Error Condition="'@(_Swap)' == ''" Text="MonoMod files were not replaced" />
+              <Message Importance="high" Text="Replaced: @(_Swap->'%(Filename)')" />
+            </Target>
           </Project>
           END
 
