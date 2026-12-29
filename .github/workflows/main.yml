@@ -603,6 +603,7 @@ jobs:
           p='Barotrauma/BarotraumaShared/SharedSource/Characters/Health/CharacterHealth.cs'; s=open(p,'rb').read()
           a=b'UpdateDamageReductions(deltaTime);'; assert s.count(a)==1
           open(p,'wb').write(s.replace(a,a+b' if (Character.GodMode && Character.IsOnPlayerTeam && afflictions.Keys.Any(x => !x.Prefab.IsBuff && x.Strength > 0)) { RemoveNegativeAfflictions(); }'))
+          game('Networking/Voip/VoipCapture.cs','var capture = new VoipCapture(deviceName)','if (System.Environment.ProcessorCount > 0) { return; } // no voice chat on Android\n            var capture = new VoipCapture(deviceName)')
           def edit(f,a,b):
               p='Barotrauma/BarotraumaClient/ClientSource/Items/'+f; s=open(p,'rb').read(); assert s.count(a.encode())==1,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
           edit('Inventory.cs','DraggingItems.Any() && PlayerInput.PrimaryMouseButtonReleased()','DraggingItems.Any() && (resumed || PlayerInput.PrimaryMouseButtonReleased())')
@@ -859,29 +860,22 @@ jobs:
                       items[view == stick ? "MOVE" : view == mode ? "PAD" : view == amount ? "AMOUNT" : ((Button)view).Text] = view;
                   }
                   items["HIDE"] = hide;
-                  var editor = new ControlEditor(activity, root, items, opacity);
-                  System.AppContext.SetData("editControls", new Action(() => activity.RunOnUiThread(editor.Open)));
-
                   // Cheat tool buttons. Pressing them leaves the pointer where it is.
                   var cheat = new int[3];
                   System.AppContext.SetData("cheat", cheat);
-                  var cheatBar = new LinearLayout(activity) { Orientation = Orientation.Horizontal, Visibility = ViewStates.Gone };
-                  Button Key(string text)
+                  // Separate buttons, so each one can be moved in the control editor.
+                  int middle = (int)(activity.Resources.DisplayMetrics.WidthPixels / dp / 2);
+                  Button Key(string text, string name, int offset)
                   {
-                      var b = new Button(activity) { Text = text, Focusable = false, Alpha = 0.9f };
-                      b.Background = new Android.Graphics.Drawables.BitmapDrawable(activity.Resources, Art.Porthole(false));
-                      b.StateListAnimator = null;
-                      b.SetTextColor(Art.Text);
-                      b.SetTypeface(Android.Graphics.Typeface.DefaultBold, Android.Graphics.TypefaceStyle.Bold);
-                      b.SetPadding(0, 0, 0, 0);
-                      b.TextSize = 11;
-                      cheatBar.AddView(b, new LinearLayout.LayoutParams((int)(58 * dp), (int)(58 * dp)));
+                      var b = Make(text, GravityFlags.Left, middle + offset, 62);
+                      b.Visibility = ViewStates.Gone;
+                      items[name] = b;
                       return b;
                   }
-                  var add = Key("ADD");
-                  var remove = Key("REMOVE");
-                  var act = Key("");
-                  var close = Key("X");
+                  var add = Key("ADD", "CHEAT ADD", -116);
+                  var remove = Key("REMOVE", "CHEAT REMOVE", -56);
+                  var act = Key("ACTION", "CHEAT ACTION", 4);
+                  var close = Key("X", "CHEAT X", 64);
                   void Light(Button b, bool on)
                   {
                       b.Background = new Android.Graphics.Drawables.BitmapDrawable(activity.Resources, Art.Porthole(on));
@@ -901,9 +895,9 @@ jobs:
                           shownTool = toolNow;
                           shownMode = modeNow;
                           bool painting = toolNow == 1 || toolNow == 2; // water, fire
-                          cheatBar.Visibility = toolNow == 0 ? ViewStates.Gone : ViewStates.Visible;
+                          close.Visibility = toolNow == 0 ? ViewStates.Gone : ViewStates.Visible;
                           add.Visibility = remove.Visibility = painting ? ViewStates.Visible : ViewStates.Gone;
-                          act.Visibility = painting ? ViewStates.Gone : ViewStates.Visible;
+                          act.Visibility = toolNow == 0 || painting ? ViewStates.Gone : ViewStates.Visible;
                           add.Text = toolNow == 1 ? "ADD\nWATER" : "ADD\nFIRE";
                           remove.Text = toolNow == 1 ? "DRAIN" : "PUT OUT";
                           act.Text = toolNow == 3 ? "BOOM" : toolNow == 4 ? "GO" : "PICK";
@@ -913,7 +907,9 @@ jobs:
                       handler.PostDelayed(Refresh, 100);
                   }
                   Refresh();
-                  root.AddView(cheatBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent, GravityFlags.CenterHorizontal | GravityFlags.Top) { TopMargin = (int)(62 * dp) });
+                  var editor = new ControlEditor(activity, root, items, opacity);
+                  System.AppContext.SetData("editControls", new Action(() => activity.RunOnUiThread(editor.Open)));
+
                   activity.AddContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
               }
 
