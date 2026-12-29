@@ -1503,10 +1503,13 @@ jobs:
           # put the Android-capable MonoMod files over the desktop ones in the package cache
           dotnet restore app
           for n in Core Utils RuntimeDetour Iced; do
-            id=monomod.$(echo $n | tr A-Z a-z)
-            files=$(find ~/.nuget/packages/$id -path '*/lib/*' -name MonoMod.$n.dll)
-            test -n "$files" || { echo "error: no MonoMod.$n.dll to replace"; exit 1; }
+            files=$(find ~/.nuget/packages/monomod.* -path '*/lib/*' -name MonoMod.$n.dll)
             for f in $files; do cp monomod/MonoMod.$n.dll "$f"; echo "replaced $f"; done
+            if [ -z "$files" ]; then
+              test $n = Iced || { echo "error: no MonoMod.$n.dll to replace"; exit 1; }
+              sed -i 's|</Project>|<ItemGroup><Reference Include="MonoMod.Iced"><HintPath>../monomod/MonoMod.Iced.dll</HintPath></Reference></ItemGroup></Project>|' app/BaroTest.csproj
+              echo "added MonoMod.Iced as a new file"
+            fi
           done
           dotnet build app -c Release -m:1 -p:AndroidKeyStore=true -p:AndroidSigningKeyStore="$RUNNER_TEMP/app.p12" -p:AndroidSigningKeyAlias=barotrauma -p:AndroidSigningStorePass=env:KEYSTORE_PASSWORD -p:AndroidSigningKeyPass=env:KEYSTORE_PASSWORD
       - uses: actions/upload-artifact@v4
