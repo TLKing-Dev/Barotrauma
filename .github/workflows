@@ -1,1 +1,1464 @@
+name: Build
+on: [push, workflow_dispatch]
+jobs:
+  game-code-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet workload install android
+      - name: Get SDL2
+        run: git clone --depth 1 -b release-2.32.10 https://github.com/libsdl-org/SDL.git
+      - name: Patch MonoGame for Android
+        run: |
+          cat > patch.py <<'END'
+          import re,glob
+          R='Libraries/MonoGame.Framework/Src/MonoGame.Framework/'
+          def sub(f,a,b):
+              p=R+f; s=open(p,'rb').read(); assert a.encode() in s,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
+          sub('MonoGame.Framework.Linux.NetStandard.csproj','DESKTOPGL;','DESKTOPGL;GLES;')
+          sub('Utilities/FuncLoader.Desktop.cs','libdl.so.2','libdl.so')
+          sub('TitleContainer.Desktop.cs','Location = AppDomain.CurrentDomain.BaseDirectory;','Location = Directory.GetCurrentDirectory();')
+          sub('SDL/SDL2.cs','LoadLibrary("libSDL2-2.0.so.0")','LoadLibrary("libSDL2.so")')
+          sub('SDL/SDL2.cs','Path.GetDirectoryName(typeof(Sdl).Assembly.Location);','Path.GetDirectoryName(typeof(Sdl).Assembly.Location) ?? "";')
+          sub('Graphics/OpenGL.SDL.cs','BoundApi = RenderApi.GL;','BoundApi = RenderApi.ES;')
+          sub('Graphics/States/RasterizerState.OpenGL.cs','#if WINDOWS || DESKTOPGL','#if (WINDOWS || DESKTOPGL) && !GLES')
+          p='Barotrauma/BarotraumaClient/LinuxClient.csproj'
+          s=open(p,'rb').read()
+          for a,b in [(b'<OutputType>WinExe</OutputType>',b'<OutputType>Library</OutputType>'),
+                      (b'<PlatformTarget>x64</PlatformTarget>',b'<PlatformTarget>AnyCPU</PlatformTarget>'),
+                      (b'<Import Project="../BarotraumaShared/DeployGameAnalytics.props" />',b''),
+                      (b'<Import Project="../BarotraumaShared/BuildDLC.props" />',b'')]:
+              assert a in s or b'BuildDLC' in a,a
+              s=s.replace(a,b)
+          open(p,'wb').write(s)
+          def game(f,a,b):
+              p='Barotrauma/BarotraumaClient/ClientSource/'+f; s=open(p,'rb').read(); assert a.encode() in s,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
+          game('Utils/TextureLoader.cs','CompressTextures && compress','CompressTextures && compress && System.OperatingSystem.IsWindows()')
+          game('Events/EventActions/ConversationAction.cs','Sum(c => c.Rect.Height);','Sum(c => c.Rect.Height < 100000 ? c.Rect.Height : c.RectTransform.MinSize.Y);')
+          touch = """// Shared with the on-screen controls: { moved x, moved y, tapped, touchpad on, finger x, finger y, jump to finger, dragging }
+                  private static float[] pad;
+                  private static float padX, padY;
+                  private static int tapStart;
+                  private static bool tapping, dragging;
+          private static int dragStart;
+
+                  private static MouseState ApplyTouch(MouseState m)
+                  {
+                      int x = m.X, y = m.Y;
+                      var keys = Keyboard.GetState();
+                      bool click = keys.IsKeyDown(Keys.F9);
+                      if (pad == null && System.AppContext.GetData("pad") is float[] found)
+            {
+                pad = found;
+                padX = m.X;
+                padY = m.Y;
+            }
+                      if (pad != null)
+                      {
+                          lock (pad)
+                          {
+                              if (pad[3] > 0)
+                              {
+                                  float speed = GameMain.GraphicsHeight * 1.4f;
+                                  padX = System.Math.Clamp(padX + pad[0] * speed, 0, GameMain.GraphicsWidth - 1);
+                                  padY = System.Math.Clamp(padY + pad[1] * speed, 0, GameMain.GraphicsHeight - 1);
+                                  if (pad[6] > 0)
+                        {
+                            padX = System.Math.Clamp(pad[4] * GameMain.GraphicsWidth, 0, GameMain.GraphicsWidth - 1);
+                            padY = System.Math.Clamp(pad[5] * GameMain.GraphicsHeight, 0, GameMain.GraphicsHeight - 1);
+                        }
+                        x = (int)padX;
+                                  y = (int)padY;
+                                  if (x != m.X || y != m.Y) { Mouse.SetPosition(x, y); }
+                              }
+                              else
+                              {
+                                  padX = x;
+                                  padY = y;
+                              }
+                              if (pad[2] > 0) { tapping = true; tapStart = System.Environment.TickCount; }
+                              if (pad[7] > 0 && !dragging) { dragStart = System.Environment.TickCount; }
+                    dragging = pad[7] > 0;
+                    pad[0] = pad[1] = pad[2] = pad[6] = 0;
+                          }
+                      }
+                      bool aiming = keys.IsKeyDown(Keys.F10);
+            if (!aiming && dragging && System.Environment.TickCount - dragStart >= 60) { click = true; }
+            if (tapping)
+                      {
+                          if (System.Environment.TickCount - tapStart < 80) { click |= !aiming; }
+                          else { tapping = false; }
+                      }
+                      return new MouseState(x, y, m.ScrollWheelValue,
+                          click ? ButtonState.Pressed : m.LeftButton, m.MiddleButton,
+                          keys.IsKeyDown(Keys.F10) ? ButtonState.Pressed : m.RightButton, m.XButton1, m.XButton2);
+                  }
+
+                  public static void UpdateVariable()"""
+          game('PlayerInput.cs','latestMouseState = Mouse.GetState();','latestMouseState = ApplyTouch(Mouse.GetState());')
+          game('PlayerInput.cs','public static void UpdateVariable()',touch)
+          editbutton = """private void CreateBottomButtons()
+                  {
+                      if (true) // main menu and pause menu
+              {
+                  if (Cheats.Available)
+                  {
+                      new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "Cheats")
+                      {
+                          OnClicked = (btn, obj) => { Cheats.Open(); return false; }
+                      };
+                  }
+              }
+                      {
+                          new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: MapEntity.ItemSaver ? "Item Saver: On" : "Item Saver: Off")
+                          {
+                              OnClicked = (btn, obj) =>
+                              {
+                                  MapEntity.ItemSaver = !MapEntity.ItemSaver;
+                                  if (MapEntity.ItemSaver) { System.IO.File.WriteAllText("itemsaver.txt", "on"); }
+                                  else { System.IO.File.Delete("itemsaver.txt"); }
+                                  btn.Text = MapEntity.ItemSaver ? "Item Saver: On" : "Item Saver: Off";
+                                  return false;
+                              }
+                          };
+                          new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "FPS Info")
+                          {
+                              OnClicked = (btn, obj) => { GameMain.ShowPerf = !GameMain.ShowPerf; return false; }
+                          };
+                          new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "Touch Controls")
+                          {
+                              OnClicked = (btn, obj) =>
+                              {
+                                  (System.AppContext.GetData("editControls") as System.Action)?.Invoke();
+                                  return false;
+                              }
+                          };
+                      }"""
+          p='Barotrauma/BarotraumaClient/ClientSource/Settings/SettingsMenu.cs'
+          s=open(p,'rb').read().decode('utf-8-sig')
+          import re
+          s,n=re.subn(r'private void CreateBottomButtons\(\)\s*\{', lambda m: editbutton, s, count=1); assert n==1
+          open(p,'w',encoding='utf-8-sig').write(s)
+          split = """using System;
+          using System.Collections.Generic;
+          using System.Linq;
+          using Microsoft.Xna.Framework;
+
+          namespace Barotrauma
+          {
+              // "How many?" popup for stacks, used while the PICK button is on.
+              partial class Inventory
+              {
+                  private static List<Item> pendingDrop;
+                  private static SlotReference pendingSlot;
+                  private static bool splitChosen;
+                  private static GUIMessageBox amountPopup;
+
+                  // The game pauses while this is true (single player only).
+                  public static bool AmountPopupOpen => amountPopup != null && GUIMessageBox.MessageBoxes.Contains(amountPopup);
+
+                  private static bool Picking => System.AppContext.GetData("take") as string == "PICK";
+
+                  private static bool AskSplitForDrop()
+                  {
+                      if (!Picking || DraggingItems.Count < 2) { return false; }
+                      var slot = selectedSlot;
+                      var items = DraggingItems.ToList();
+                      DraggingItems.Clear();
+                      AskAmount(items, chosen => { pendingDrop = chosen; pendingSlot = slot; });
+                      return true;
+                  }
+
+                  private static bool ResumeSplitDrop()
+                  {
+                      if (pendingDrop == null) { return false; }
+                      DraggingItems.Clear();
+                      DraggingItems.AddRange(pendingDrop);
+                      selectedSlot = pendingSlot;
+                      pendingDrop = null;
+                      return true;
+                  }
+
+                  protected static void AskSplitForDoubleClick()
+                  {
+                      if (splitChosen) { splitChosen = false; return; }
+                      if (!Picking || doubleClickedItems.Count < 2) { return; }
+                      var items = doubleClickedItems.ToList();
+                      doubleClickedItems.Clear();
+                      AskAmount(items, chosen =>
+                      {
+                          doubleClickedItems.Clear();
+                          doubleClickedItems.AddRange(chosen);
+                          splitChosen = true;
+                      });
+                  }
+
+                  private static void AskAmount(List<Item> items, Action<List<Item>> move)
+                  {
+                      int count = items.Count;
+                      int amount = (count + 1) / 2;
+                      var box = new GUIMessageBox(items[0].Name, "", new LocalizedString[] { "Move", "Cancel" }, new Vector2(0.35f, 0.4f));
+                      amountPopup = box;
+                      var label = new GUITextBlock(new RectTransform(new Vector2(1f, 0.25f), box.Content.RectTransform), $"{amount} / {count}", textAlignment: Alignment.Center);
+                      var row = new GUILayoutGroup(new RectTransform(new Vector2(1f, 0.25f), box.Content.RectTransform), isHorizontal: true) { Stretch = true, RelativeSpacing = 0.03f };
+                      var minus = new GUIButton(new RectTransform(new Vector2(0.15f, 1f), row.RectTransform), "-");
+                      var slider = new GUIScrollBar(new RectTransform(new Vector2(0.7f, 1f), row.RectTransform), barSize: 0.1f, style: "GUISlider");
+                      var plus = new GUIButton(new RectTransform(new Vector2(0.15f, 1f), row.RectTransform), "+");
+
+                      void Step(int change)
+                      {
+                          amount = Math.Clamp(amount + change, 1, count);
+                          slider.BarScroll = (amount - 1f) / (count - 1);
+                          label.Text = $"{amount} / {count}";
+                      }
+                      Step(0);
+                      slider.OnMoved = (bar, scroll) =>
+                      {
+                          amount = 1 + (int)Math.Round(scroll * (count - 1));
+                          label.Text = $"{amount} / {count}";
+                          return true;
+                      };
+                      minus.OnClicked = (b, o) => { Step(-1); return true; };
+                      plus.OnClicked = (b, o) => { Step(1); return true; };
+                      box.Buttons[0].OnClicked = (b, o) => { move(items.Take(amount).ToList()); box.Close(); return true; };
+                      box.Buttons[1].OnClicked = (b, o) => { box.Close(); return true; };
+                  }
+              }
+          }
+          """
+          open('Barotrauma/BarotraumaClient/ClientSource/Items/SplitStack.cs','w').write(split)
+
+          cheats = r"""using System.Collections.Generic;
+          using System.Linq;
+          using Microsoft.Xna.Framework;
+
+          namespace Barotrauma
+          {
+              // Single player cheat menu, opened from Settings. Each button runs the game's own console command.
+              static class Cheats
+              {
+                  private enum Page { Groups, Core, God, Heal, Revive, SkillCrew, Skills, SubPower, Campaign, Upgrade }
+
+                  private static Character skillTarget;
+                  private static GUIListBox list;
+
+                  private enum Tool { None, Water, Fire, Explosion, Teleport, Upgrade }
+                  private static Tool tool;
+                  private static float fireTimer;
+                  // Shared with the on-screen controls: { active tool, water/fire mode, action pressed }
+                  private static int[] Keys => System.AppContext.GetData("cheat") as int[];
+                  private static MapEntity upgradeTarget;
+
+                  private static GUIMessageBox box;
+                  private static int money = 10000;
+
+                  // The game pauses while this is true.
+                  public static bool MenuOpen => box != null && GUIMessageBox.MessageBoxes.Contains(box);
+
+                  public static bool Available => GameMain.NetworkMember == null && GameMain.GameSession != null && Submarine.MainSub != null;
+
+                  public static void Open()
+                  {
+                      GUI.SettingsMenuOpen = false;
+                      if (GUI.PauseMenuOpen) { GUI.TogglePauseMenu(); }
+                      Show(Page.Groups);
+                  }
+
+                  private static void Run(string command)
+                  {
+                      Enable();
+                      DebugConsole.ExecuteCommand(command);
+                  }
+
+                  private static void Enable()
+                  {
+                      if (!DebugConsole.CheatsEnabled || GameMain.GameSession?.Campaign is { CheatsEnabled: false })
+                      {
+                          DebugConsole.ExecuteCommand("enablecheats");
+                      }
+                  }
+
+                  private static void Show(Page page)
+                  {
+                      box?.Close();
+                      string title = page switch
+                      {
+                          Page.Core => "Core cheats",
+                          Page.God => "God mode",
+                          Page.Heal => "Heal",
+                          Page.Revive => "Revive",
+                          Page.SkillCrew => "Edit skills",
+                          Page.Skills => skillTarget.Name,
+                          Page.Upgrade => upgradeTarget.Name,
+                          Page.SubPower => "Sub & Power",
+                          Page.Campaign => "Teleport & campaign",
+                          _ => "Cheats"
+                      };
+                      box = new GUIMessageBox(title, "", new LocalizedString[] { page == Page.Groups ? "Close" : "Back" }, new Vector2(0.4f, 0.7f));
+                      list = new GUIListBox(new RectTransform(new Vector2(1f, 0.75f), box.Content.RectTransform));
+                      Page back = page switch
+                      {
+                          Page.God or Page.Heal or Page.Revive or Page.SkillCrew => Page.Core,
+                          Page.Skills => Page.SkillCrew,
+                          Page.Upgrade => Page.Campaign,
+                          _ => Page.Groups
+                      };
+                      box.Buttons[0].OnClicked = (b, o) =>
+                      {
+                          if (page == Page.Groups) { box.Close(); } else { Show(back); }
+                          return true;
+                      };
+
+                      switch (page)
+                      {
+                          case Page.Groups:
+                              Add("Core cheats", () => Show(Page.Core));
+                              Add("Sub & Power", () => Show(Page.SubPower));
+                              Add("Teleport & campaign", () => Show(Page.Campaign));
+                              break;
+                          case Page.Core:
+                              Add("God mode...", () => Show(Page.God));
+                              Toggle("Sub god mode", () => Submarine.MainSub?.GodMode ?? false, "godmode_mainsub");
+                              Add("Heal...", () => Show(Page.Heal));
+                              Add("Revive...", () => Show(Page.Revive));
+                              Add("Edit skills...", () => Show(Page.SkillCrew));
+                              break;
+                          case Page.God:
+                              Info($"Me: {(Character.Controlled?.GodMode == true ? "ON" : "OFF")}   Crew with god mode: {Crew().Count(c => c.GodMode)} / {Crew().Count}");
+                              Add("Only me", () => God(c => c == Character.Controlled));
+                              Add("Whole crew", () => God(c => true));
+                              Add("Turn off for everyone", () => God(c => false));
+                              break;
+                          case Page.Heal:
+                              var hurt = Crew().Where(IsHurt).ToList();
+                              if (hurt.Count == 0) { Info("Nobody needs healing."); break; }
+                              Add("Heal all", () => { foreach (var c in hurt) { Heal(c); } Show(Page.Heal); });
+                              foreach (var c in hurt)
+                              {
+                                  Add($"{c.Name} ({(int)c.HealthPercentage}%)", () => { Heal(c); Show(Page.Heal); });
+                              }
+                              break;
+                          case Page.Revive:
+                              var dead = Dead();
+                              if (dead.Count == 0) { Info("No dead crew to revive."); break; }
+                              foreach (var c in dead)
+                              {
+                                  Add(c.Name, () => { Enable(); c.Revive(); Show(Page.Revive); });
+                              }
+                              break;
+                          case Page.SkillCrew:
+                              foreach (var c in Crew().Where(x => x.Info?.Job != null))
+                              {
+                                  Add($"{c.Name} - {c.Info.Job.Name}", () => { skillTarget = c; Show(Page.Skills); });
+                              }
+                              break;
+                          case Page.Skills:
+                              Skills();
+                              break;
+                          case Page.SubPower:
+                              Action("Fix walls / hull", "fixwalls");
+                              Action("Fix all items", "fixitems");
+                              Action("Fill oxygen", "oxygen");
+                              Action("Power up reactor", "power");
+                              ToolButton("Water (cursor)", Tool.Water);
+                              ToolButton("Fire (cursor)", Tool.Fire);
+                              ToolButton("Explosion (tap)", Tool.Explosion);
+                              break;
+                          case Page.Campaign:
+                              Money();
+                              ToolButton("Upgrade an item or wall", Tool.Upgrade);
+                              ToolButton("Teleport sub to a tap", Tool.Teleport);
+                              Action("Teleport sub to level start", "teleportsub start");
+                              Action("Teleport sub to level end", "teleportsub end");
+                              break;
+                          case Page.Upgrade:
+                              Upgrades();
+                              break;
+                      }
+                  }
+
+                  private static void ToolButton(string name, Tool wanted)
+                  {
+                      Add(name + (tool == wanted ? ": ON" : ""), () =>
+                      {
+                          box.Close();
+                          if (tool == wanted) { StopTool(); } else { StartTool(wanted); }
+                      });
+                  }
+
+                  private static void StartTool(Tool wanted)
+                  {
+                      Enable();
+                      if (Keys is not int[] keys) { return; }
+                      tool = wanted;
+                      keys[1] = keys[2] = 0; // always starts switched off
+                      keys[0] = (int)wanted;
+                  }
+
+                  private static void StopTool()
+                  {
+                      tool = Tool.None;
+                      if (Keys is int[] keys) { keys[0] = keys[1] = keys[2] = 0; }
+                  }
+
+                  public static void UpdateTool(float deltaTime)
+                  {
+                      if (tool == Tool.None) { return; }
+                      var keys = Keys;
+                      if (!Available || keys == null || keys[0] == 0) { StopTool(); return; }
+                      bool pressed = keys[2] == 1;
+                      keys[2] = 0;
+                      if (MenuOpen) { return; }
+                      int mode = keys[1];
+                      Vector2 position = Screen.Selected.Cam.ScreenToWorld(PlayerInput.MousePosition);
+                      switch (tool)
+                      {
+                          case Tool.Water:
+                              if (mode != 0 && Hull.FindHull(position) is Hull wet)
+                              {
+                                  wet.WaterVolume = MathHelper.Clamp(wet.WaterVolume + mode * 100000f * deltaTime, 0f, wet.Volume * 1.05f);
+                              }
+                              break;
+                          case Tool.Fire:
+                              fireTimer -= deltaTime;
+                              if (mode == 0 || Hull.FindHull(position) is not Hull room) { break; }
+                              if (mode == -1)
+                              {
+                                  foreach (var fire in room.FireSources.ToList()) { fire.Remove(); }
+                              }
+                              else if (fireTimer <= 0f)
+                              {
+                                  new FireSource(position, room);
+                                  fireTimer = 0.2f;
+                              }
+                              break;
+                          case Tool.Explosion:
+                              if (pressed) { new Explosion(500f, 10f, 50f, 20f, 100f, 0f, 50f).Explode(position, null); }
+                              break;
+                          case Tool.Teleport:
+                              if (pressed) { Submarine.MainSub.SetPosition(position); StopTool(); }
+                              break;
+                          case Tool.Upgrade:
+                              if (!pressed) { break; }
+                              upgradeTarget = Item.ItemList.Cast<MapEntity>().Concat(Structure.WallList)
+                                  .Where(e => !e.Removed && !e.HiddenInGame && Submarine.RectContains(e.WorldRect, position) && Options(e).Any())
+                                  .OrderBy(e => e is Item ? 0 : 1).ThenBy(e => e.WorldRect.Width * e.WorldRect.Height)
+                                  .FirstOrDefault();
+                              if (upgradeTarget != null) { StopTool(); Show(Page.Upgrade); }
+                              break;
+                      }
+                  }
+
+                  private static IEnumerable<UpgradePrefab> Options(MapEntity e)
+                  {
+                      return UpgradePrefab.Prefabs.Where(p => !p.IsDisallowed(e) && p.UpgradeCategories.Any(c => c.CanBeApplied(e, p)));
+                  }
+
+                  private static void Upgrades()
+                  {
+                      var target = upgradeTarget;
+                      foreach (var prefab in Options(target).ToList())
+                      {
+                          int level = target.GetUpgrade(prefab.Identifier)?.Level ?? 0;
+                          int max = prefab.GetMaxLevel(Submarine.MainSub.Info);
+                          var button = Add($"{prefab.Name}: {level} / {max}", () =>
+                          {
+                              if (level >= max) { return; }
+                              target.AddUpgrade(new Upgrade((ISerializableEntity)target, prefab, 1));
+                              Show(Page.Upgrade);
+                          });
+                          button.Enabled = level < max;
+                      }
+                  }
+
+                  private static List<Character> Crew()
+                  {
+                      return GameMain.GameSession.CrewManager.GetCharacters()
+                          .Where(c => !c.IsDead && !c.Removed)
+                          .OrderBy(c => c.Name).ToList();
+                  }
+
+                  private static List<Character> Dead()
+                  {
+                      var infos = GameMain.GameSession.CrewManager.GetCharacterInfos().ToList();
+                      return Character.CharacterList
+                          .Where(c => c.IsDead && !c.Removed && c.Info != null && infos.Contains(c.Info))
+                          .OrderBy(c => c.Name).ToList();
+                  }
+
+                  private static bool IsHurt(Character c)
+                  {
+                      return c.CharacterHealth.GetAllAfflictions().Any(a =>
+                          !a.Prefab.IsBuff && a.Strength >= 1f &&
+                          a.Prefab.AfflictionType != "geneticmaterialbuff" && a.Prefab.AfflictionType != "geneticmaterialdebuff");
+                  }
+
+                  private static void Heal(Character c)
+                  {
+                      Enable();
+                      c.SetAllDamage(0f, 0f, 0f);
+                      c.Oxygen = 100f;
+                      c.Bloodloss = 0f;
+                      c.SetStun(0f, true);
+                      c.CharacterHealth.RemoveNegativeAfflictions();
+                  }
+
+                  private static void God(System.Func<Character, bool> wanted)
+                  {
+                      Enable();
+                      var crew = Crew();
+                      if (Character.Controlled != null && !crew.Contains(Character.Controlled)) { crew.Add(Character.Controlled); }
+                      foreach (var c in crew) { c.GodMode = wanted(c); }
+                      Show(Page.God);
+                  }
+
+                  private static void Skills()
+                  {
+                      var target = skillTarget;
+                      Add("Max all skills", () =>
+                      {
+                          Enable();
+                          foreach (var skill in target.Info.Job.GetSkills().ToList()) { target.Info.SetSkillLevel(skill.Identifier, 100f); }
+                          Show(Page.Skills);
+                      });
+                      foreach (var skill in target.Info.Job.GetSkills().ToList())
+                      {
+                          var label = new GUITextBlock(new RectTransform(new Vector2(1f, 0.14f), list.Content.RectTransform), "", textAlignment: Alignment.Center);
+                          void Refresh() => label.Text = $"{skill.DisplayName}: {(int)skill.Level}";
+                          Refresh();
+                          var row = new GUILayoutGroup(new RectTransform(new Vector2(1f, 0.16f), list.Content.RectTransform), isHorizontal: true) { Stretch = true, RelativeSpacing = 0.02f };
+                          foreach (int change in new[] { -10, -1, 1, 10 })
+                          {
+                              var button = new GUIButton(new RectTransform(new Vector2(0.23f, 1f), row.RectTransform), change > 0 ? $"+{change}" : $"{change}");
+                              button.OnClicked = (b, o) =>
+                              {
+                                  Enable();
+                                  target.Info.SetSkillLevel(skill.Identifier, MathHelper.Clamp(skill.Level + change, 0f, 100f));
+                                  Refresh();
+                                  return true;
+                              };
+                          }
+                      }
+                  }
+
+                  private static void Info(string text)
+                  {
+                      new GUITextBlock(new RectTransform(new Vector2(1f, 0.2f), list.Content.RectTransform), text, textAlignment: Alignment.Center, wrap: true);
+                  }
+
+                  private static GUIButton Add(string text, System.Action clicked)
+                  {
+                      var button = new GUIButton(new RectTransform(new Vector2(1f, 0.18f), list.Content.RectTransform), text);
+                      button.OnClicked = (b, o) => { clicked(); return true; };
+                      return button;
+                  }
+
+                  private static void Toggle(string name, System.Func<bool> isOn, string command)
+                  {
+                      string Label() => name + (isOn() ? ": ON" : ": OFF");
+                      GUIButton button = null;
+                      button = Add(Label(), () => { Run(command); button.Text = Label(); });
+                  }
+
+                  private static void Action(string name, string command)
+                  {
+                      GUIButton button = null;
+                      button = Add(name, () => { Run(command); button.Text = name + " - done"; });
+                  }
+
+                  private static void Money()
+                  {
+                      if (GameMain.GameSession?.Campaign == null)
+                      {
+                          new GUITextBlock(new RectTransform(new Vector2(1f, 0.2f), list.Content.RectTransform), "Money only works in a campaign.", textAlignment: Alignment.Center, wrap: true);
+                          return;
+                      }
+                      var label = new GUITextBlock(new RectTransform(new Vector2(1f, 0.14f), list.Content.RectTransform), $"{money} mk", textAlignment: Alignment.Center);
+                      var slider = new GUIScrollBar(new RectTransform(new Vector2(1f, 0.14f), list.Content.RectTransform), barSize: 0.1f, style: "GUISlider");
+                      slider.BarScroll = (money - 1000) / 99000f;
+                      slider.OnMoved = (bar, scroll) =>
+                      {
+                          money = (1 + (int)System.Math.Round(scroll * 99)) * 1000;
+                          label.Text = $"{money} mk";
+                          return true;
+                      };
+                      GUIButton give = null;
+                      give = Add("Add money", () => { Run($"money {money}"); give.Text = $"Added {money} mk"; });
+                  }
+              }
+          }
+          """
+          open('Barotrauma/BarotraumaClient/ClientSource/Cheats.cs','w').write(cheats)
+          # cursor tools: draw their buttons and run them each frame
+          import re
+          for f,sig,code in [('BarotraumaShared/SharedSource/Screens/GameScreen.cs','public override void Update(double deltaTime)','\n#if CLIENT\nCheats.UpdateTool((float)deltaTime);\n#endif\n')]:
+              q='Barotrauma/'+f; t=open(q,'rb').read()
+              t,n=re.subn(re.escape(sig.encode())+rb'\s*\{', lambda m: m.group(0)+b' '+code.encode(), t)
+              assert n==1,(f,n)
+              open(q,'wb').write(t)
+          # god mode also clears harm already on a crew member
+          p='Barotrauma/BarotraumaShared/SharedSource/Characters/Health/CharacterHealth.cs'; s=open(p,'rb').read()
+          a=b'UpdateDamageReductions(deltaTime);'; assert s.count(a)==1
+          open(p,'wb').write(s.replace(a,a+b' if (Character.GodMode && Character.IsOnPlayerTeam && afflictions.Keys.Any(x => !x.Prefab.IsBuff && x.Strength > 0)) { RemoveNegativeAfflictions(); }'))
+          game('Networking/Voip/VoipCapture.cs','var capture = new VoipCapture(deviceName)','if (System.Environment.ProcessorCount > 0) { return; } // no voice chat on Android\n            var capture = new VoipCapture(deviceName)')
+          def edit(f,a,b):
+              p='Barotrauma/BarotraumaClient/ClientSource/Items/'+f; s=open(p,'rb').read(); assert s.count(a.encode())==1,(f,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
+          edit('Inventory.cs','DraggingItems.Any() && PlayerInput.PrimaryMouseButtonReleased()','DraggingItems.Any() && (resumed || PlayerInput.PrimaryMouseButtonReleased())')
+          edit('Inventory.cs','if (!DetermineMouseOnInventory(out _, ignoreDraggedItem: true) &&','if (!resumed && !DetermineMouseOnInventory(out _, ignoreDraggedItem: true) &&')
+          edit('Inventory.cs','HandleInventorySlotDrop();','if (!resumed && AskSplitForDrop()) { return; }\n                    HandleInventorySlotDrop();')
+          edit('CharacterInventory.cs','if (doubleClickedItems.Any())','AskSplitForDoubleClick();\n            if (doubleClickedItems.Any())')
+          import re
+          p='Barotrauma/BarotraumaClient/ClientSource/Items/Inventory.cs'; s=open(p,'rb').read()
+          s,n=re.subn(rb'(public static void UpdateDragging\(\)\s*\{)', rb'\1 bool resumed = ResumeSplitDrop();', s); assert n==1
+          open(p,'wb').write(s)
+          # full AOT rejects this attribute on two Steam callbacks (Steam is not used on the phone)
+          for p in ('Libraries/Facepunch.Steamworks/SteamNetworkingUtils.cs','Libraries/Facepunch.Steamworks/Networking/BroadcastBufferManager.cs'):
+              s=open(p,'rb').read(); assert b'[MonoPInvokeCallback]' in s,p; open(p,'wb').write(s.replace(b'[MonoPInvokeCallback]',b''))
+          # Item saver: characters and physics stay at 60; fixed equipment updates every other step
+          p='Barotrauma/BarotraumaShared/SharedSource/Map/MapEntity.cs'; s=open(p,'rb').read()
+          def swap(a,b):
+              global s
+              assert s.count(a.encode())==1,a; s=s.replace(a.encode(),b.encode())
+          swap('public static void UpdateAll(float deltaTime, Camera cam)','public static bool ItemSaver = System.IO.File.Exists("itemsaver.txt"); private static int itemStep;\n        public static void UpdateAll(float deltaTime, Camera cam)')
+          swap('Item lastUpdatedItem = null;','Item lastUpdatedItem = null; itemStep++;')
+          swap('item.Update(deltaTime, cam);','if (ItemSaver && item.body == null && item.ParentInventory == null && item.GetComponent<Barotrauma.Items.Components.Door>() == null && item.GetComponent<Barotrauma.Items.Components.Turret>() == null) { if (((item.ID + itemStep) & 1) == 0) { item.Update(deltaTime * 2, cam); } } else { item.Update(deltaTime, cam); }')
+          open(p,'wb').write(s)
+          # Android cannot open folders or files this way; do nothing instead of crashing
+          game('Utils/ToolBox.cs','Process.Start(startInfo);','try { Process.Start(startInfo); } catch (System.Exception) { }')
+          # some game libraries are marked PC-only (x64); CoreCLR refuses to load those on a phone
+          import glob
+          for p in glob.glob('Libraries/**/*.csproj', recursive=True):
+              s=open(p,'rb').read()
+              if b'<PlatformTarget>x64</PlatformTarget>' in s:
+                  open(p,'wb').write(s.replace(b'<PlatformTarget>x64</PlatformTarget>',b'<PlatformTarget>AnyCPU</PlatformTarget>')); print('AnyCPU:',p)
+          game('GUI/GUI.cs','float x = 400;','float x = 400; DrawString(spriteBatch, new Vector2(900, startY), "Engine: " + (System.Type.GetType("Mono.Runtime") != null ? "Mono" : "CoreCLR"), Color.Yellow, Color.Black * 0.6f, font: GUIStyle.SmallFont);')
+          game('GameMain.cs','GUI.PauseMenuOpen || GUI.SettingsMenuOpen ||','GUI.PauseMenuOpen || GUI.SettingsMenuOpen || Inventory.AmountPopupOpen || Cheats.MenuOpen ||')
+          game('GameMain.cs','Assembly.GetEntryAssembly().GetName().Version','typeof(GameMain).Assembly.GetName().Version')
+          game('Program.cs','            setLinuxEnv();','')
+          game('Program.cs','Path.GetDirectoryName(System.Reflection.Assembly.GetEntryAssembly().Location);','System.IO.Directory.GetCurrentDirectory();')
+          game('Sounds/OpenAL/Al.cs','"libopenal.so.1"','"libopenal.so"')
+          game('Sounds/OpenAL/Alc.cs','"libopenal.so.1"','"libopenal.so"')
+          def fix(p,a,b):
+              s=open(p,'rb').read(); assert a.encode() in s,(p,a); open(p,'wb').write(s.replace(a.encode(),b.encode(),1))
+          core='Libraries/BarotraumaLibs/BarotraumaCore/Extensions/PointExtensions.cs'
+          fix(core,'new Point((int)(p.X * f), (int)(p.Y * f))','new Point(ToInt(p.X * f), ToInt(p.Y * f))')
+          fix(core,'new Point((int)(p.X * v.X), (int)(p.Y * v.Y))','new Point(ToInt(p.X * v.X), ToInt(p.Y * v.Y))')
+          fix(core,'public static Point Multiply(this Point p, float f)','static int ToInt(float v) => v >= -2147483000f && v <= 2147483000f ? (int)v : int.MinValue;\n        public static Point Multiply(this Point p, float f)')
+          mg='Libraries/MonoGame.Framework/Src/MonoGame.Framework/'
+          sdl=mg+'SDL/SDLGamePlatform.cs'
+          fix(mg+'Input/KeyboardUtil.SDL.cs','_map.Add(1073742094, Keys.BrowserBack);','_map.Add(1073742094, Keys.Escape);')
+          fix(sdl,'Sdl.Init((int)(','Sdl.SetHint("SDL_ANDROID_TRAP_BACK_BUTTON", "1");\n            Sdl.Init((int)(')
+          fix(sdl,'_keys.Remove(key);','if (key == Microsoft.Xna.Framework.Input.Keys.Escape) { _escUp = Environment.TickCount; _escHeld = true; } else { _keys.Remove(key); }')
+          fix(sdl,'Game.Tick();','Game.Tick();\n                if (_escHeld && Environment.TickCount - _escUp > 100) { _keys.Remove(Microsoft.Xna.Framework.Input.Keys.Escape); _escHeld = false; }')
+          fix(sdl,'public override void RunLoop()','int _escUp;\n        bool _escHeld;\n\n        public override void RunLoop()')
+          END
+          python3 patch.py
+      - name: Write app files
+        run: |
+          mkdir -p app/libs/arm64-v8a app/java
+          cp SDL/android-project/app/src/main/java/org/libsdl/app/*.java app/java/
+
+          cat > main.c <<'END'
+          static void (*callback)(void);
+          void set_main(void (*f)(void)) { callback = f; }
+          int SDL_main(int argc, char **argv) { if (callback) callback(); return 0; }
+          END
+
+          cat > app/BaroTest.csproj <<'END'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <TargetFramework>net10.0-android</TargetFramework>
+              <OutputType>Exe</OutputType>
+              <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+              <ApplicationId>com.tlking.barotest</ApplicationId>
+              <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+              <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+              <AndroidLinkMode>None</AndroidLinkMode>
+              <RunAOTCompilation>false</RunAOTCompilation>
+              <!-- experiment: CoreCLR; delete these two lines to go back to Mono -->
+              <UseMonoRuntime>false</UseMonoRuntime>
+              <PublishReadyToRun>false</PublishReadyToRun>
+            </PropertyGroup>
+            <ItemGroup>
+              <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
+              <AndroidJavaSource Remove="java/*.java" />
+              <AndroidJavaSource Include="java/*.java" Bind="false" />
+              <ProjectReference Include="../Libraries/MonoGame.Framework/Src/MonoGame.Framework/MonoGame.Framework.Linux.NetStandard.csproj" />
+              <ProjectReference Include="../Barotrauma/BarotraumaClient/LinuxClient.csproj" AdditionalProperties="Configuration=Release;Platform=AnyCPU" />
+            </ItemGroup>
+          </Project>
+          END
+
+          cat > app/AndroidManifest.xml <<'END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+            <uses-permission android:name="android.permission.INTERNET" />
+            <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+            <application android:label="Baro Test">
+              <activity android:name="org.libsdl.app.SDLActivity" android:exported="true"
+                  android:screenOrientation="sensorLandscape"
+                  android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          END
+
+          cat > app/Controls.cs <<'END'
+          using System;
+          using System.Collections.Generic;
+          using Android.App;
+          using Android.OS;
+          using Android.Views;
+          using Android.Widget;
+
+          namespace BaroTest;
+
+          // On-screen buttons drawn over the game. Each one sends a normal keyboard key.
+          class Controls : Java.Lang.Object, Application.IActivityLifecycleCallbacks
+          {
+              bool added;
+
+              public void OnActivityResumed(Activity activity)
+              {
+                  if (added) { return; }
+                  added = true;
+
+                  var root = new FrameLayout(activity);
+                  var buttons = new List<View>();
+              var opacity = new Dictionary<View, float>();
+                  float dp = activity.Resources.DisplayMetrics.Density;
+
+                  Button Make(string text, GravityFlags side, int x, int y)
+                  {
+                      var b = new Button(activity) { Text = text, Focusable = false, Alpha = 0.8f };
+                      b.Background = new Android.Graphics.Drawables.BitmapDrawable(activity.Resources, Art.Porthole(false));
+                      b.StateListAnimator = null;
+                      b.SetTextColor(Art.Text);
+                      b.SetTypeface(Android.Graphics.Typeface.DefaultBold, Android.Graphics.TypefaceStyle.Bold);
+                      b.SetPadding(0, 0, 0, 0);
+                      b.TextSize = 11;
+                      var lp = new FrameLayout.LayoutParams((int)(52 * dp), (int)(52 * dp), side | GravityFlags.Top);
+                      lp.TopMargin = (int)(y * dp);
+                      if (side == GravityFlags.Left) { lp.LeftMargin = (int)(x * dp); }
+                      else { lp.RightMargin = (int)(x * dp); }
+                      root.AddView(b, lp);
+                      return b;
+                  }
+
+                  bool[] held = new bool[4];
+              Keycode[] moveKeys = { Keycode.W, Keycode.A, Keycode.S, Keycode.D };
+              void Send(KeyEventActions action, Keycode key) => activity.DispatchKeyEvent(new KeyEvent(action, key));
+
+                  void Hold(string text, Keycode key, GravityFlags side, int x, int y)
+                  {
+                      var b = Make(text, side, x, y);
+                      buttons.Add(b);
+                      b.Touch += (s, e) =>
+                      {
+                          var a = e.Event.ActionMasked;
+                          if (a == MotionEventActions.Down) { Send(KeyEventActions.Down, key); }
+                          else if (a == MotionEventActions.Up || a == MotionEventActions.Cancel) { Send(KeyEventActions.Up, key); }
+                          e.Handled = true;
+                      };
+                  }
+
+                  void Toggle(string text, Keycode key, GravityFlags side, int x, int y)
+                  {
+                      var b = Make(text, side, x, y);
+                      buttons.Add(b);
+                      bool on = false;
+                      b.Click += (s, e) =>
+                      {
+                          on = !on;
+                          b.Background = new Android.Graphics.Drawables.BitmapDrawable(activity.Resources, Art.Porthole(on));
+                  b.SetTextColor(on ? Art.Lit : Art.Text);
+                          Send(on ? KeyEventActions.Down : KeyEventActions.Up, key);
+                      };
+                  }
+
+                  var stick = new Joystick(activity, (x, y) =>
+              {
+                  // Up and down need a firmer push, so walking doesn't climb or crouch by accident.
+                  bool[] want = { y < -0.55f, x < -0.3f, y > 0.55f, x > 0.3f };
+                  for (int i = 0; i < 4; i++)
+                  {
+                      if (held[i] == want[i]) { continue; }
+                      held[i] = want[i];
+                      Send(want[i] ? KeyEventActions.Down : KeyEventActions.Up, moveKeys[i]);
+                  }
+              });
+              var pad = new float[] { 0, 0, 0, 1, 0, 0, 0, 0 };
+              System.AppContext.SetData("pad", pad);
+              var touchPad = new TouchPad(activity, pad);
+
+              void Place(View view, int size, int x, int y)
+              {
+                  var lp = new FrameLayout.LayoutParams((int)(size * dp), (int)(size * dp), GravityFlags.Left | GravityFlags.Top);
+                  lp.LeftMargin = (int)(x * dp);
+                  lp.TopMargin = (int)(y * dp);
+                  root.AddView(view, lp);
+                  buttons.Add(view);
+              }
+              // Behind every button: drag to move the pointer, tap to click.
+              root.AddView(touchPad, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+              buttons.Add(touchPad);
+              Place(stick, 100, 77, 215);
+
+              // TOUCH: taps go straight to the game again, for menus.
+              var mode = Make("PAD", GravityFlags.Left, 79, -14);
+              buttons.Add(mode);
+              mode.Click += (s, e) =>
+              {
+                  bool usePad = touchPad.Visibility != ViewStates.Visible;
+                  touchPad.Visibility = usePad ? ViewStates.Visible : ViewStates.Gone;
+                  lock (pad) { pad[3] = usePad ? 1 : 0; }
+                  mode.Text = usePad ? "PAD" : "TOUCH";
+              };
+              Hold("FIRE", Keycode.F9, GravityFlags.Left, 199, 44);
+
+              Hold("USE", Keycode.E, GravityFlags.Right, 133, 91);
+                  Toggle("AIM", Keycode.F10, GravityFlags.Left, 157, 114);
+                  Toggle("RUN", Keycode.ShiftLeft, GravityFlags.Left, 226, 177);
+                  Toggle("CROUCH", Keycode.CtrlLeft, GravityFlags.Left, 230, 271);
+                  Hold("GRAB", Keycode.G, GravityFlags.Right, 207, 153);
+                  Hold("HEAL", Keycode.H, GravityFlags.Right, 258, 16);
+                  Hold("RAG", Keycode.Space, GravityFlags.Right, 21, 23);
+                  Hold("CMD", Keycode.C, GravityFlags.Right, 187, 14);
+
+                  var amount = Make("ALL", GravityFlags.Left, 142, -13);
+                  buttons.Add(amount);
+                  System.AppContext.SetData("take", "ALL");
+                  amount.Click += (s, e) =>
+                  {
+                      amount.Text = amount.Text == "ALL" ? "PICK" : "ALL";
+                      System.AppContext.SetData("take", amount.Text);
+                  };
+                  bool hidden = false;
+                  var hide = Make("HIDE", GravityFlags.Left, 107, -14);
+                  hide.Click += (s, e) =>
+                  {
+                      bool show = hidden;
+                      hidden = !show;
+                      foreach (var b in buttons) { b.Visibility = show ? ViewStates.Visible : ViewStates.Gone; }
+                      lock (pad) { pad[3] = show ? 1 : 0; }
+                      mode.Text = "PAD";
+                      hide.Text = show ? "HIDE" : "SHOW";
+                  };
+
+                  var items = new Dictionary<string, View>();
+                  foreach (var view in buttons)
+                  {
+                      if (view == touchPad) { continue; }
+                      items[view == stick ? "MOVE" : view == mode ? "PAD" : view == amount ? "AMOUNT" : ((Button)view).Text] = view;
+                  }
+                  items["HIDE"] = hide;
+                  // Cheat tool buttons. Pressing them leaves the pointer where it is.
+                  var cheat = new int[3];
+                  System.AppContext.SetData("cheat", cheat);
+                  // Separate buttons, so each one can be moved in the control editor.
+                  int middle = (int)(activity.Resources.DisplayMetrics.WidthPixels / dp / 2);
+                  Button Key(string text, string name, int offset)
+                  {
+                      var b = Make(text, GravityFlags.Left, middle + offset, 62);
+                      b.Visibility = ViewStates.Gone;
+                      items[name] = b;
+                      return b;
+                  }
+                  var add = Key("ADD", "CHEAT ADD", -116);
+                  var remove = Key("REMOVE", "CHEAT REMOVE", -56);
+                  var act = Key("ACTION", "CHEAT ACTION", 4);
+                  var close = Key("X", "CHEAT X", 64);
+                  void Light(Button b, bool on)
+                  {
+                      b.Background = new Android.Graphics.Drawables.BitmapDrawable(activity.Resources, Art.Porthole(on));
+                      b.SetTextColor(on ? Art.Lit : Art.Text);
+                  }
+                  add.Click += (s, e) => { cheat[1] = cheat[1] == 1 ? 0 : 1; };
+                  remove.Click += (s, e) => { cheat[1] = cheat[1] == -1 ? 0 : -1; };
+                  act.Click += (s, e) => { cheat[2] = 1; };
+                  close.Click += (s, e) => { cheat[0] = cheat[1] = cheat[2] = 0; };
+                  var handler = new Android.OS.Handler(Android.OS.Looper.MainLooper);
+                  int shownTool = 0, shownMode = 0;
+                  void Refresh()
+                  {
+                      int toolNow = cheat[0], modeNow = cheat[1];
+                      if (toolNow != shownTool || modeNow != shownMode)
+                      {
+                          shownTool = toolNow;
+                          shownMode = modeNow;
+                          bool painting = toolNow == 1 || toolNow == 2; // water, fire
+                          close.Visibility = toolNow == 0 ? ViewStates.Gone : ViewStates.Visible;
+                          add.Visibility = remove.Visibility = painting ? ViewStates.Visible : ViewStates.Gone;
+                          act.Visibility = toolNow == 0 || painting ? ViewStates.Gone : ViewStates.Visible;
+                          add.Text = toolNow == 1 ? "ADD\nWATER" : "ADD\nFIRE";
+                          remove.Text = toolNow == 1 ? "DRAIN" : "PUT OUT";
+                          act.Text = toolNow == 3 ? "BOOM" : toolNow == 4 ? "GO" : "PICK";
+                          Light(add, modeNow == 1);
+                          Light(remove, modeNow == -1);
+                      }
+                      handler.PostDelayed(Refresh, 100);
+                  }
+                  Refresh();
+                  var editor = new ControlEditor(activity, root, items, opacity);
+                  System.AppContext.SetData("editControls", new Action(() => activity.RunOnUiThread(editor.Open)));
+
+                  activity.AddContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+              }
+
+              public void OnActivityCreated(Activity activity, Bundle savedInstanceState) { }
+              public void OnActivityDestroyed(Activity activity) { }
+              public void OnActivityPaused(Activity activity) { }
+              public void OnActivitySaveInstanceState(Activity activity, Bundle outState) { }
+              public void OnActivityStarted(Activity activity) { }
+              public void OnActivityStopped(Activity activity) { }
+          }
+
+          // A round stick that reports the thumb position, -1 to 1 on each axis.
+          class Joystick : View
+          {
+              readonly Action<float, float> moved;
+              readonly Android.Graphics.Paint paint = new(Android.Graphics.PaintFlags.AntiAlias);
+              float x, y;
+
+              public Joystick(Android.Content.Context context, Action<float, float> moved) : base(context)
+              {
+                  this.moved = moved;
+              }
+
+              protected override void OnDraw(Android.Graphics.Canvas canvas)
+              {
+                  float r = Width / 2f;
+                  paint.Color = Android.Graphics.Color.White;
+                  canvas.DrawBitmap(Art.Porthole(false), null, new Android.Graphics.RectF(0, 0, Width, Height), paint);
+                  float cx = r + x * r * 0.55f, cy = r + y * r * 0.55f, k = r * 0.42f;
+                  canvas.DrawBitmap(Art.Porthole(true), null, new Android.Graphics.RectF(cx - k, cy - k, cx + k, cy + k), paint);
+              }
+
+              public override bool OnTouchEvent(MotionEvent e)
+              {
+                  var a = e.ActionMasked;
+                  if (a == MotionEventActions.Up || a == MotionEventActions.Cancel)
+                  {
+                      x = y = 0;
+                  }
+                  else
+                  {
+                      float r = Width / 2f;
+                      x = (e.GetX() - r) / r;
+                      y = (e.GetY() - r) / r;
+                      float length = MathF.Sqrt(x * x + y * y);
+                      if (length > 1) { x /= length; y /= length; }
+                  }
+                  moved(x, y);
+                  Invalidate();
+                  return true;
+              }
+          }
+
+          // Works like a laptop touchpad.
+          class TouchPad : View
+          {
+              readonly float[] pad;
+              float lastX, lastY, startX, startY;
+              long startTime;
+              bool moved, dragging;
+              readonly Java.Lang.Runnable hold;
+
+              public TouchPad(Android.Content.Context context, float[] pad) : base(context)
+              {
+                  this.pad = pad;
+                  hold = new Java.Lang.Runnable(StartDrag);
+              }
+
+              // A finger held still presses the button where the pointer already is.
+              void StartDrag()
+              {
+                  if (moved) { return; }
+                  dragging = true;
+                  PerformHapticFeedback(FeedbackConstants.LongPress);
+                  lock (pad) { pad[7] = 1; }
+              }
+
+              public override bool OnTouchEvent(MotionEvent e)
+              {
+                  var a = e.ActionMasked;
+                  float x = e.GetX(), y = e.GetY();
+                  float slop = 10 * Resources.DisplayMetrics.Density;
+                  if (a == MotionEventActions.Down)
+                  {
+                      startX = lastX = x;
+                      startY = lastY = y;
+                      startTime = e.EventTime;
+                      moved = dragging = false;
+                      PostDelayed(hold, 350);
+                  }
+                  else if (a == MotionEventActions.Move)
+                  {
+                      if (!dragging && (MathF.Abs(x - startX) > slop || MathF.Abs(y - startY) > slop))
+                      {
+                          moved = true;
+                          RemoveCallbacks(hold);
+                      }
+                      if (moved || dragging)
+                      {
+                          lock (pad)
+                          {
+                              pad[0] += (x - lastX) / Height;
+                              pad[1] += (y - lastY) / Height;
+                          }
+                          lastX = x;
+                          lastY = y;
+                      }
+                  }
+                  else if (a == MotionEventActions.Up || a == MotionEventActions.Cancel)
+                  {
+                      RemoveCallbacks(hold);
+                      if (dragging)
+                      {
+                          lock (pad) { pad[7] = 0; }
+                          dragging = false;
+                      }
+                      else if (a == MotionEventActions.Up && !moved && e.EventTime - startTime < 350)
+                      {
+                          lock (pad) { pad[2] = 1; }
+                      }
+                  }
+                  return true;
+              }
+          }
+
+          // Lets the player drag each control and set its size and opacity. Saved on the phone.
+          class ControlEditor
+          {
+              readonly Activity activity;
+              readonly FrameLayout root;
+              readonly Dictionary<string, View> items;
+              readonly Dictionary<View, float> opacity;
+              readonly Android.Content.ISharedPreferences saved;
+              readonly Dictionary<View, ViewStates> before = new();
+              EditLayer layer;
+              LinearLayout panel;
+              TextView title, sizeText, alphaText;
+              SeekBar size, alpha;
+              public View Selected; // null means every control
+
+              public ControlEditor(Activity activity, FrameLayout root, Dictionary<string, View> items, Dictionary<View, float> opacity)
+              {
+                  this.activity = activity;
+                  this.root = root;
+                  this.items = items;
+                  this.opacity = opacity;
+                  saved = activity.GetSharedPreferences("controls4", Android.Content.FileCreationMode.Private);
+                  foreach (var (name, view) in items)
+                  {
+                      view.TranslationX = saved.GetFloat(name + ".x", 0);
+                      view.TranslationY = saved.GetFloat(name + ".y", 0);
+                      view.ScaleX = view.ScaleY = saved.GetFloat(name + ".size", DefaultSize(name));
+                      opacity[view] = saved.GetFloat(name + ".alpha", DefaultAlpha(name));
+                      view.Alpha = opacity[view];
+                  }
+              }
+
+              static float DefaultAlpha(string name) => 0.6f;
+
+              static float DefaultSize(string name) => name switch
+              {
+                  "MOVE" => 1f,
+                  "PAD" or "HIDE" => 0.5f,
+                  "AMOUNT" => 0.7f,
+                  "RAG" => 0.72f,
+                  _ => 0.95f,
+              };
+              public IEnumerable<View> Items => items.Values;
+
+              IEnumerable<View> Targets()
+              {
+                  if (Selected != null) { return new[] { Selected }; }
+                  return items.Values;
+              }
+
+              public void Open()
+              {
+                  if (layer != null) { return; }
+                  float dp = activity.Resources.DisplayMetrics.Density;
+                  before.Clear();
+                  foreach (var view in items.Values)
+                  {
+                      before[view] = view.Visibility;
+                      view.Visibility = ViewStates.Visible;
+                  }
+
+                  layer = new EditLayer(activity, this);
+                  // Buttons are raised views; the editor has to sit higher to receive the touches.
+                  layer.Elevation = 100 * dp;
+                  root.AddView(layer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+
+                  panel = new LinearLayout(activity) { Orientation = Orientation.Vertical, Clickable = true };
+                  panel.SetBackgroundColor(new Android.Graphics.Color(20, 30, 45, 240));
+                  int gap = (int)(10 * dp);
+                  panel.SetPadding(gap, gap, gap, gap);
+                  panel.Elevation = 110 * dp;
+
+                  TextView Label(string text)
+                  {
+                      var label = new TextView(activity) { Text = text };
+                      label.SetTextColor(Android.Graphics.Color.White);
+                      panel.AddView(label);
+                      return label;
+                  }
+                  SeekBar Slider(int max, Action<int> changed)
+                  {
+                      var bar = new SeekBar(activity) { Max = max, Focusable = false };
+                      bar.ProgressChanged += (s, e) => { if (e.FromUser) { changed(e.Progress); } };
+                      panel.AddView(bar);
+                      return bar;
+                  }
+                  void Choice(LinearLayout row, string text, Action action)
+                  {
+                      var b = new Button(activity) { Text = text, Focusable = false };
+                      b.Click += (s, e) => action();
+                      row.AddView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
+                  }
+
+                  title = Label("");
+                  sizeText = Label("Size");
+                  size = Slider(130, value =>
+                  {
+                      foreach (var view in Targets()) { view.ScaleX = view.ScaleY = (value + 50) / 100f; }
+                      sizeText.Text = $"Size: {value + 50}%";
+                      layer.Invalidate();
+                  });
+                  alphaText = Label("Opacity");
+                  alpha = Slider(90, value =>
+                  {
+                      foreach (var view in Targets()) { view.Alpha = opacity[view] = (value + 10) / 100f; }
+                      alphaText.Text = $"Opacity: {value + 10}%";
+                  });
+                  var arrows = new LinearLayout(activity);
+                  panel.AddView(arrows);
+                  Arrow(arrows, "←", -1, 0);
+                  Arrow(arrows, "↑", 0, -1);
+                  Arrow(arrows, "↓", 0, 1);
+                  Arrow(arrows, "→", 1, 0);
+
+                  // Drag the heading to move this panel out of the way.
+                  float fromX = 0, fromY = 0;
+                  title.Touch += (s, e) =>
+                  {
+                      if (e.Event.ActionMasked == MotionEventActions.Move)
+                      {
+                          panel.TranslationX += e.Event.RawX - fromX;
+                          panel.TranslationY += e.Event.RawY - fromY;
+                      }
+                      fromX = e.Event.RawX;
+                      fromY = e.Event.RawY;
+                      e.Handled = true;
+                  };
+
+                  var row = new LinearLayout(activity);
+                  panel.AddView(row);
+                  Choice(row, "All", () => Select(null));
+                  Choice(row, "Reset", Reset);
+                  Choice(row, "Done", Close);
+
+                  root.AddView(panel, new FrameLayout.LayoutParams((int)(270 * dp), ViewGroup.LayoutParams.WrapContent, GravityFlags.Center));
+                  Select(null);
+              }
+
+              // One tap moves 1 step; holding the arrow keeps moving. With "All", everything moves together.
+              void Arrow(LinearLayout row, string symbol, int dx, int dy)
+              {
+                  var b = new Button(activity) { Text = symbol, Focusable = false };
+                  row.AddView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1));
+                  void Step()
+                  {
+                      float dp = activity.Resources.DisplayMetrics.Density;
+                      foreach (var view in Targets())
+                      {
+                          view.TranslationX += dx * dp;
+                          view.TranslationY += dy * dp;
+                      }
+                      layer.Invalidate();
+                      ShowPosition();
+                  }
+                  Java.Lang.Runnable repeat = null;
+                  repeat = new Java.Lang.Runnable(() => { Step(); b.PostDelayed(repeat, 60); });
+                  b.Touch += (s, e) =>
+                  {
+                      var a = e.Event.ActionMasked;
+                      if (a == MotionEventActions.Down) { Step(); b.PostDelayed(repeat, 400); }
+                      else if (a == MotionEventActions.Up || a == MotionEventActions.Cancel) { b.RemoveCallbacks(repeat); }
+                      e.Handled = true;
+                  };
+              }
+
+              // The centre of the chosen control, to line buttons up exactly.
+              public void ShowPosition()
+              {
+                  if (Selected == null) { title.Text = "Editing: all controls"; return; }
+                  float dp = activity.Resources.DisplayMetrics.Density;
+                  var box = new Android.Graphics.Rect();
+                  Selected.GetHitRect(box);
+                  foreach (var (name, item) in items)
+                  {
+                      if (item == Selected) { title.Text = $"{name}   X {Math.Round(box.ExactCenterX() / dp)}   Y {Math.Round(box.ExactCenterY() / dp)}"; }
+                  }
+              }
+
+              public void Select(View view)
+              {
+                  Selected = view;
+                  var shown = view;
+                  foreach (var (name, item) in items)
+                  {
+                      shown ??= item;
+                  }
+                  size.Progress = (int)Math.Round(shown.ScaleX * 100) - 50;
+                  alpha.Progress = (int)Math.Round(opacity[shown] * 100) - 10;
+                  bool sameSize = true, sameAlpha = true;
+                  foreach (var item in Targets())
+                  {
+                      sameSize &= Math.Abs(item.ScaleX - shown.ScaleX) < 0.005f;
+                      sameAlpha &= Math.Abs(opacity[item] - opacity[shown]) < 0.005f;
+                  }
+                  sizeText.Text = sameSize ? $"Size: {Math.Round(shown.ScaleX * 100)}%" : "Size: mixed";
+                  alphaText.Text = sameAlpha ? $"Opacity: {Math.Round(opacity[shown] * 100)}%" : "Opacity: mixed";
+                  ShowPosition();
+                  layer.Invalidate();
+              }
+
+              void Reset()
+              {
+                  foreach (var (name, view) in items)
+                  {
+                      if (Selected != null && view != Selected) { continue; }
+                      view.TranslationX = view.TranslationY = 0;
+                      view.ScaleX = view.ScaleY = DefaultSize(name);
+                      view.Alpha = opacity[view] = DefaultAlpha(name);
+                  }
+                  Select(Selected);
+              }
+
+              void Close()
+              {
+                  var edit = saved.Edit();
+                  foreach (var (name, view) in items)
+                  {
+                      edit.PutFloat(name + ".x", view.TranslationX);
+                      edit.PutFloat(name + ".y", view.TranslationY);
+                      edit.PutFloat(name + ".size", view.ScaleX);
+                      edit.PutFloat(name + ".alpha", opacity[view]);
+                      view.Visibility = before[view];
+                  }
+                  edit.Apply();
+                  root.RemoveView(panel);
+                  root.RemoveView(layer);
+                  layer = null;
+              }
+          }
+
+          // Covers the screen while editing, so dragging a control does not press it.
+          class EditLayer : View
+          {
+              readonly ControlEditor editor;
+              readonly Android.Graphics.Paint paint = new(Android.Graphics.PaintFlags.AntiAlias);
+              readonly Android.Graphics.Rect box = new();
+              float lastX, lastY;
+              bool dragging;
+
+              public EditLayer(Android.Content.Context context, ControlEditor editor) : base(context)
+              {
+                  this.editor = editor;
+              }
+
+              protected override void OnDraw(Android.Graphics.Canvas canvas)
+              {
+                  canvas.DrawColor(new Android.Graphics.Color(0, 0, 0, 110));
+                  paint.SetStyle(Android.Graphics.Paint.Style.Stroke);
+                  paint.StrokeWidth = 4;
+                  foreach (var view in editor.Items)
+                  {
+                      view.GetHitRect(box);
+                      paint.Color = view == editor.Selected ? Android.Graphics.Color.Yellow : Android.Graphics.Color.White;
+                      canvas.DrawRect(box, paint);
+                  }
+              }
+
+              public override bool OnTouchEvent(MotionEvent e)
+              {
+                  float x = e.GetX(), y = e.GetY();
+                  if (e.ActionMasked == MotionEventActions.Down)
+                  {
+                      View hit = null;
+                      foreach (var view in editor.Items)
+                      {
+                          view.GetHitRect(box);
+                          if (box.Contains((int)x, (int)y)) { hit = view; }
+                      }
+                      dragging = hit != null;
+                      editor.Select(hit);
+                  }
+                  else if (e.ActionMasked == MotionEventActions.Move && dragging)
+                  {
+                      var view = editor.Selected;
+                      view.GetHitRect(box);
+                      float cx = box.CenterX() + x - lastX, cy = box.CenterY() + y - lastY;
+                      if (cx > 0 && cx < Width) { view.TranslationX += x - lastX; }
+                      if (cy > 0 && cy < Height) { view.TranslationY += y - lastY; }
+                  editor.ShowPosition();
+                      Invalidate();
+                  }
+                  lastX = x;
+                  lastY = y;
+                  return true;
+              }
+          }
+
+          // Rusty riveted porthole, drawn once and reused.
+          static class Art
+          {
+              public static readonly Android.Graphics.Color Text = new(224, 217, 191);
+              public static readonly Android.Graphics.Color Lit = new(140, 255, 200);
+              static Android.Graphics.Bitmap off, on;
+
+              public static Android.Graphics.Bitmap Porthole(bool lit) => lit ? on ??= Draw(true) : off ??= Draw(false);
+
+              static Android.Graphics.Bitmap Draw(bool lit)
+              {
+                  var bitmap = Android.Graphics.Bitmap.CreateBitmap(200, 200, Android.Graphics.Bitmap.Config.Argb8888);
+                  var canvas = new Android.Graphics.Canvas(bitmap);
+                  var paint = new Android.Graphics.Paint(Android.Graphics.PaintFlags.AntiAlias);
+                  void Disc(float x, float y, float r, int red, int green, int blue)
+                  {
+                      paint.Color = new Android.Graphics.Color(red, green, blue);
+                      canvas.DrawCircle(x, y, r, paint);
+                  }
+                  Disc(100, 100, 99, 28, 22, 20);
+                  Disc(100, 100, 95, 104, 82, 66);
+                  Disc(100, 100, 82, 58, 46, 40);
+                  for (int i = 0; i < 10; i++)
+                  {
+                      float angle = i * MathF.PI / 5;
+                      float x = 100 + 88 * MathF.Cos(angle), y = 100 + 88 * MathF.Sin(angle);
+                      Disc(x, y, 6, 30, 24, 20);
+                      Disc(x - 1, y - 1, 4, 178, 158, 128);
+                  }
+                  if (lit) { Disc(100, 100, 78, 70, 200, 150); } else { Disc(100, 100, 78, 72, 104, 108); }
+                  Disc(100, 100, 71, 12, 20, 28);
+                  Disc(100, 112, 56, 16, 28, 40);
+                  paint.SetStyle(Android.Graphics.Paint.Style.Stroke);
+                  paint.StrokeWidth = 5;
+                  paint.Color = new Android.Graphics.Color(255, 255, 255, 45);
+                  canvas.DrawArc(new Android.Graphics.RectF(44, 44, 156, 156), 200, 75, false, paint);
+                  return bitmap;
+              }
+          }
+          END
+          cat > app/App.cs <<'END'
+          using System;
+          using System.Runtime.CompilerServices;
+          using System.Runtime.InteropServices;
+          using Android.App;
+          using Android.Runtime;
+
+          namespace BaroTest;
+
+          [Application]
+          public unsafe class App : Application
+          {
+                  static App instance;
+
+              public App(IntPtr handle, JniHandleOwnership owner) : base(handle, owner) { }
+
+              public override void OnCreate()
+              {
+                  base.OnCreate();
+                  instance = this;
+                  RegisterActivityLifecycleCallbacks(new Controls());
+                  set_main(&Run);
+              }
+
+              [DllImport("main")] static extern void set_main(delegate* unmanaged<void> f);
+              [DllImport("SDL2")] static extern int SDL_ShowSimpleMessageBox(uint flags, string title, string message, IntPtr window);
+
+              static void Show(string text) => SDL_ShowSimpleMessageBox(0x40, "Barotrauma", text, IntPtr.Zero);
+
+              [UnmanagedCallersOnly]
+              static void Run()
+              {
+                  const string dir = "/sdcard/Barotrauma";
+                  try
+                  {
+                      if (!Android.OS.Environment.IsExternalStorageManager)
+                      {
+                          var intent = new Android.Content.Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
+                              Android.Net.Uri.Parse("package:" + instance.PackageName));
+                          intent.AddFlags(Android.Content.ActivityFlags.NewTask);
+                          instance.StartActivity(intent);
+                          Show("Allow file access, then close this app and open it again.");
+                          return;
+                      }
+                      if (!System.IO.Directory.Exists(dir + "/Content"))
+                      {
+                          Show("Content folder not found in " + dir);
+                          return;
+                      }
+                      System.IO.Directory.SetCurrentDirectory(dir);
+                      System.Reflection.Assembly.Load("Barotrauma")
+                          .GetType("Barotrauma.Program", true)
+                          .GetMethod("Main", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
+                          .Invoke(null, new object[] { Array.Empty<string>() });
+                  }
+                  catch (Exception e)
+                  {
+                      var text = (e is System.Reflection.TargetInvocationException ? e.InnerException : e).ToString();
+                      try { System.IO.File.WriteAllText(dir + "/launch-error.txt", text); } catch { }
+                      Show(text.Length > 1500 ? text.Substring(0, 1500) : text);
+                  }
+              }
+          }
+          END
+      - name: Build native libraries
+        run: |
+          NDK=$ANDROID_NDK_LATEST_HOME
+          cmake -S SDL -B sdl-build -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release
+          cmake --build sdl-build -j4
+          cp sdl-build/libSDL2.so app/libs/arm64-v8a/
+
+          git clone --depth 1 -b VER-2-13-3 https://github.com/freetype/freetype.git
+          cmake -S freetype -B ft-build -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+            -DFT_DISABLE_HARFBUZZ=TRUE -DFT_DISABLE_PNG=TRUE -DFT_DISABLE_BZIP2=TRUE -DFT_DISABLE_BROTLI=TRUE
+          cmake --build ft-build -j4
+          cp ft-build/libfreetype.so app/libs/arm64-v8a/libfreetype6.so
+
+          git clone --depth 1 -b 1.24.2 https://github.com/kcat/openal-soft.git
+          cmake -S openal-soft -B al-build -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release -DANDROID_STL=c++_static -DCMAKE_CXX_FLAGS="-include stdlib.h" \
+            -DALSOFT_UTILS=OFF -DALSOFT_EXAMPLES=OFF
+          cmake --build al-build -j4
+          cp al-build/libopenal.so app/libs/arm64-v8a/
+          $NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang \
+            -shared -fPIC main.c -o app/libs/arm64-v8a/libmain.so
+      - name: Build signed APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "error: KEYSTORE_BASE64 secret is missing"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/app.p12"
+          dotnet build app -c Release -m:1 -p:AndroidKeyStore=true -p:AndroidSigningKeyStore="$RUNNER_TEMP/app.p12" -p:AndroidSigningKeyAlias=barotrauma -p:AndroidSigningStorePass=env:KEYSTORE_PASSWORD -p:AndroidSigningKeyPass=env:KEYSTORE_PASSWORD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-code-apk
+          path: app/bin/Release/**/*-Signed.apk
 
