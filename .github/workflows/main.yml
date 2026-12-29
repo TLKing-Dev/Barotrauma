@@ -717,6 +717,9 @@ jobs:
               }
           }
           """)
+          # if the runtime misreports which plugin asked for a service, find it on the call stack
+          sp='Barotrauma/BarotraumaShared/SharedSource/Plugins/Loader/PluginServiceProvider.cs'
+          fix(sp,'Assembly callingAssembly = Assembly.GetCallingAssembly();','Assembly callingAssembly = Assembly.GetCallingAssembly(); if (PluginLoader.TryFindPluginDataForAssembly(callingAssembly) == null) { callingAssembly = PluginLoader.FindCallingPluginAssembly() ?? callingAssembly; }')
           # load plugin files by their full path, and show why a load fails
           pl='Barotrauma/BarotraumaShared/SharedSource/Plugins/Loader/PluginLoader.cs'
           s=open(pl,'rb').read()
