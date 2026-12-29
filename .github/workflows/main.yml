@@ -697,6 +697,26 @@ jobs:
           s=open(dc,'rb').read()
           s,n=re.subn(rb'(private static void NewMessage\(string msg, Color color, bool isCommand, bool isError\)\s*\{\s*if \(string\.IsNullOrEmpty\(msg\)\) \{ return; \})', rb'\1 try { System.IO.File.AppendAllText("console-log.txt", msg + System.Environment.NewLine); } catch (System.Exception) { }', s); assert n==1,n
           open(dc,'wb').write(s)
+          # stand-in for .NET's AssemblyDependencyResolver, which Android does not support (LuaCs uses it)
+          open('Barotrauma/BarotraumaShared/SharedSource/AndroidResolver.cs','w').write("""
+          namespace Barotrauma
+          {
+              public sealed class AssemblyDependencyResolver
+              {
+                  private readonly string dir;
+                  public AssemblyDependencyResolver(string componentAssemblyPath)
+                  {
+                      dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(componentAssemblyPath));
+                  }
+                  public string ResolveAssemblyToPath(System.Reflection.AssemblyName assemblyName)
+                  {
+                      string path = System.IO.Path.Combine(dir, assemblyName.Name + ".dll");
+                      return System.IO.File.Exists(path) ? path : null;
+                  }
+                  public string ResolveUnmanagedDllToPath(string unmanagedDllName) => null;
+              }
+          }
+          """)
           # load plugin files by their full path, and show why a load fails
           pl='Barotrauma/BarotraumaShared/SharedSource/Plugins/Loader/PluginLoader.cs'
           s=open(pl,'rb').read()
