@@ -733,16 +733,6 @@ jobs:
               <ProjectReference Include="../Libraries/MonoGame.Framework/Src/MonoGame.Framework/MonoGame.Framework.Linux.NetStandard.csproj" />
               <ProjectReference Include="../Barotrauma/BarotraumaClient/LinuxClient.csproj" AdditionalProperties="Configuration=Release;Platform=AnyCPU" />
             </ItemGroup>
-            <!-- swap the desktop MonoMod files for the Android-capable ones -->
-            <Target Name="AndroidMonoMod" AfterTargets="ResolveAssemblyReferences">
-              <ItemGroup>
-                <_Swap Include="@(ReferenceCopyLocalPaths)" Condition="'%(Extension)' == '.dll' And Exists('$(MSBuildProjectDirectory)/../monomod/%(Filename).dll')" />
-                <ReferenceCopyLocalPaths Remove="@(_Swap)" />
-                <ReferenceCopyLocalPaths Include="@(_Swap->'$(MSBuildProjectDirectory)/../monomod/%(Filename).dll')" />
-              </ItemGroup>
-              <Error Condition="'@(_Swap)' == ''" Text="MonoMod files were not replaced" />
-              <Message Importance="high" Text="Replaced: @(_Swap->'%(Filename)')" />
-            </Target>
           </Project>
           END
 
@@ -1510,6 +1500,14 @@ jobs:
         run: |
           test -n "$KEYSTORE_BASE64" || { echo "error: KEYSTORE_BASE64 secret is missing"; exit 1; }
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/app.p12"
+          # put the Android-capable MonoMod files over the desktop ones in the package cache
+          dotnet restore app
+          for n in Core Utils RuntimeDetour Iced; do
+            id=monomod.$(echo $n | tr A-Z a-z)
+            files=$(find ~/.nuget/packages/$id -path '*/lib/*' -name MonoMod.$n.dll)
+            test -n "$files" || { echo "error: no MonoMod.$n.dll to replace"; exit 1; }
+            for f in $files; do cp monomod/MonoMod.$n.dll "$f"; echo "replaced $f"; done
+          done
           dotnet build app -c Release -m:1 -p:AndroidKeyStore=true -p:AndroidSigningKeyStore="$RUNNER_TEMP/app.p12" -p:AndroidSigningKeyAlias=barotrauma -p:AndroidSigningStorePass=env:KEYSTORE_PASSWORD -p:AndroidSigningKeyPass=env:KEYSTORE_PASSWORD
       - uses: actions/upload-artifact@v4
         with:
