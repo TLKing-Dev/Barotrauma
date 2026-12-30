@@ -22,10 +22,55 @@ jobs:
           # 1. Trust game 1.15.41.0: its replaced methods have the same source as 1.15.40.0
           edit('Source/BaroTurboPlugin.cs', 'bool checkIl = !forceIgnoreVersionFingerprints &&',
                'bool checkIl = !forceIgnoreVersionFingerprints &&\n                    GameMain.Version.ToString() != "1.15.41.0" &&')
-          # 2. Keep Item Saver: while it is on, let the game's own item loop (which has it) run
+          # 2. Item Saver inside the mod's own item loop: fixed items update every other tick, with double time
           f = 'Source/MapEntitySparseLoopOpt.cs'
-          edit(f, 'private static bool Pre_MapEntity_UpdateAll(float deltaTime, Camera cam, bool __runOriginal)\n    {\n        if (!__runOriginal) { return false; }\n',
-               'private static bool Pre_MapEntity_UpdateAll(float deltaTime, Camera cam, bool __runOriginal)\n    {\n        if (!__runOriginal) { return false; }\n        if (typeof(MapEntity).GetField("ItemSaver")?.GetValue(null) is true) { return true; }\n')
+          edit(f, """        Item? lastUpdatedItem = null;
+                  try
+                  {
+                      List<Item> items = Item.ItemList;
+          """, """        Item? lastUpdatedItem = null;
+                  bool itemSaver = typeof(MapEntity).GetField("ItemSaver")?.GetValue(null) is true;
+                  try
+                  {
+                      List<Item> items = Item.ItemList;
+          """)
+          edit(f, """                    lastUpdatedItem = item;
+                              if (!prof)
+                              {
+                                  UpdateActiveItemUltraFast(item, deltaTime, cam);
+                              }
+          """, """                    lastUpdatedItem = item;
+                              float itemDelta = deltaTime;
+                              if (itemSaver && SaverCanSlow(item))
+                              {
+                                  if (((item.ID + SparseMapTicks) & 1) != 0) { continue; }
+                                  itemDelta = deltaTime * 2;
+                              }
+                              if (!prof)
+                              {
+                                  UpdateActiveItemUltraFast(item, itemDelta, cam);
+                              }
+          """)
+          edit(f, "UpdateActiveItemUltraFast(item, deltaTime, cam);\n                        PerfProfiler",
+                  "UpdateActiveItemUltraFast(item, itemDelta, cam);\n                        PerfProfiler")
+          edit(f, """                    lastUpdatedItem = item;
+                              item.Update(deltaTime, cam);
+          """, """                    lastUpdatedItem = item;
+                              if (itemSaver && SaverCanSlow(item))
+                              {
+                                  if (((item.ID + SparseMapTicks) & 1) == 0) { item.Update(deltaTime * 2, cam); }
+                              }
+                              else
+                              {
+                                  item.Update(deltaTime, cam);
+                              }
+          """)
+          edit(f, "    private static bool Pre_MapEntity_UpdateAll(", """    private static bool SaverCanSlow(Item item) =>
+                  item.body == null && item.ParentInventory == null &&
+                  item.GetComponent<Barotrauma.Items.Components.Door>() == null &&
+                  item.GetComponent<Barotrauma.Items.Components.Turret>() == null;
+          
+              private static bool Pre_MapEntity_UpdateAll(""")
           # 3. Android graphics has no 3D textures
           f = 'Source/ClientSpriteBatcherOpt.Effects.cs'
           s = open(f, 'rb').read().decode('utf-8-sig').replace('\r\n', '\n')
