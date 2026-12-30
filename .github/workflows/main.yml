@@ -1,6 +1,54 @@
 name: Build
 on: [push, workflow_dispatch]
 jobs:
+  betterperf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build Better Performance tailored to this port
+        run: |
+          git clone https://github.com/microwave805/Better-Performance.git bp
+          cd bp
+          git checkout 5e060dca4fe1ce6fef9b840b38ca67a8f2b3c4a3
+          cat > ../tailor.py <<'END'
+          import re
+          def edit(f, old, new):
+              s = open(f, 'rb').read().decode('utf-8-sig').replace('\r\n', '\n')
+              assert s.count(old) == 1, (f, old, s.count(old))
+              open(f, 'w', encoding='utf-8').write(s.replace(old, new))
+          
+          # 1. Trust game 1.15.41.0: its replaced methods have the same source as 1.15.40.0
+          edit('Source/BaroTurboPlugin.cs', 'bool checkIl = !forceIgnoreVersionFingerprints &&',
+               'bool checkIl = !forceIgnoreVersionFingerprints &&\n                    GameMain.Version.ToString() != "1.15.41.0" &&')
+          # 2. Keep Item Saver: while it is on, let the game's own item loop (which has it) run
+          f = 'Source/MapEntitySparseLoopOpt.cs'
+          edit(f, 'private static bool Pre_MapEntity_UpdateAll(float deltaTime, Camera cam, bool __runOriginal)\n    {\n        if (!__runOriginal) { return false; }\n',
+               'private static bool Pre_MapEntity_UpdateAll(float deltaTime, Camera cam, bool __runOriginal)\n    {\n        if (!__runOriginal) { return false; }\n        if (typeof(MapEntity).GetField("ItemSaver")?.GetValue(null) is true) { return true; }\n')
+          # 3. Android graphics has no 3D textures
+          f = 'Source/ClientSpriteBatcherOpt.Effects.cs'
+          s = open(f, 'rb').read().decode('utf-8-sig').replace('\r\n', '\n')
+          s, n = re.subn(r'[ \t]*case EffectParameterType\.Texture3D:\n[ \t]*if \(ReferenceEquals\(param\.GetValueTexture3D\(\), tex\)\) \{ return; \}\n[ \t]*break;\n', '', s)
+          assert n == 1, n
+          open(f, 'w', encoding='utf-8').write(s)
+          # 4. Not tied to PC processors
+          edit('BetterPerformance.Client.Linux.csproj', '<PlatformTarget>x64</PlatformTarget>', '<PlatformTarget>AnyCPU</PlatformTarget>')
+          # 5. Package only what the phone uses
+          s = open('Mod/PluginInfo.xml', 'rb').read().decode('utf-8-sig')
+          s = ''.join(l for l in s.splitlines(True) if 'MainAssemblyInfo' not in l or '"Linux"' in l)
+          open('Mod/PluginInfo.xml', 'w', encoding='utf-8').write(s)
+          END
+          python3 ../tailor.py
+          dotnet build BetterPerformance.Client.Linux.csproj -c Release
+          out="../out/Better Performance"
+          mkdir -p "$out/bin/Linux/Client"
+          cp Mod/filelist.xml Mod/PluginInfo.xml LICENSE "$out/"
+          cp bin/Linux/Client/BetterPerformance.Client.dll "$out/bin/Linux/Client/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: better-performance-android
+          path: out/
   monomod:
     runs-on: ubuntu-latest
     steps:
