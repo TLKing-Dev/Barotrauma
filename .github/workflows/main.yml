@@ -1464,6 +1464,45 @@ jobs:
 
               static void Show(string text) => SDL_ShowSimpleMessageBox(0x40, "Barotrauma", text, IntPtr.Zero);
 
+              static void Copy(string from, string to)
+              {
+                  System.IO.Directory.CreateDirectory(to);
+                  foreach (var f in System.IO.Directory.GetFiles(from))
+                      System.IO.File.Copy(f, System.IO.Path.Combine(to, System.IO.Path.GetFileName(f)), true);
+                  foreach (var d in System.IO.Directory.GetDirectories(from))
+                      Copy(d, System.IO.Path.Combine(to, System.IO.Path.GetFileName(d)));
+              }
+
+              // SaveRestore on the sdcard is copied into the app once; then the saves are copied out to SaveBackup
+              static void BackupSaves(string dir)
+              {
+                  try
+                  {
+                      var saves = System.IO.Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
+                          "Daedalic Entertainment GmbH", "Barotrauma");
+                      var restore = dir + "/SaveRestore";
+                      if (System.IO.Directory.Exists(restore))
+                      {
+                          Copy(restore, saves);
+                          System.IO.Directory.Move(restore, dir + "/SaveRestored-" + System.DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+                      }
+                      if (!System.IO.Directory.Exists(saves) ||
+                          System.IO.Directory.GetFiles(saves, "*.save", System.IO.SearchOption.AllDirectories).Length == 0) return;
+                      var backup = dir + "/SaveBackup";
+                      var previous = dir + "/SaveBackup-previous";
+                      if (System.IO.Directory.Exists(backup))
+                      {
+                          if (System.IO.Directory.Exists(previous)) System.IO.Directory.Delete(previous, true);
+                          System.IO.Directory.Move(backup, previous);
+                      }
+                      Copy(saves, backup);
+                  }
+                  catch (Exception e)
+                  {
+                      try { System.IO.File.WriteAllText(dir + "/backup-error.txt", e.ToString()); } catch { }
+                  }
+              }
+
               [UnmanagedCallersOnly]
               static void Run()
               {
@@ -1485,6 +1524,7 @@ jobs:
                           return;
                       }
                       System.IO.Directory.SetCurrentDirectory(dir);
+                      BackupSaves(dir);
                       System.Reflection.Assembly.Load("Barotrauma")
                           .GetType("Barotrauma.Program", true)
                           .GetMethod("Main", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
