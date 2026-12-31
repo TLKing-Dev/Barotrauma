@@ -986,7 +986,19 @@ jobs:
                       clock.Restart();
                       lastFrame = secondStart = lastFlush = 0;
                       secondBase = frameBase = Counters.Now();
+                      HookTimers();
                       Recording = true;
+                  }
+
+                  // Harmony prefix, so it still runs when a mod replaces the body of AddElapsedTicks
+                  private static void HookTimers()
+                  {
+                      var harmony = new HarmonyLib.Harmony("perflog");
+                      var target = typeof(PerformanceCounter).GetMethod(nameof(PerformanceCounter.AddElapsedTicks));
+                      harmony.Unpatch(target, HarmonyLib.HarmonyPatchType.Prefix, "perflog");
+                      var prefix = new HarmonyLib.HarmonyMethod(typeof(PerfLog), nameof(Add));
+                      prefix.priority = HarmonyLib.Priority.First;
+                      harmony.Patch(target, prefix: prefix);
                   }
 
                   public static void Add(string identifier, long ticks)
@@ -1059,7 +1071,6 @@ jobs:
           open('Barotrauma/BarotraumaClient/ClientSource/PerfLog.cs','w').write(perflog)
           def hook(p,a,b):
               s=open(p,'rb').read(); assert s.count(a.encode())==1,(p,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
-          hook('Barotrauma/BarotraumaShared/SharedSource/PerformanceCounter.cs','public void AddElapsedTicks(string identifier, long ticks)\r\n        {','public void AddElapsedTicks(string identifier, long ticks)\r\n        {\r\n#if CLIENT\r\n            PerfLog.Add(identifier, ticks);\r\n#endif')
           hook('Barotrauma/BarotraumaClient/ClientSource/GameMain.cs','PerformanceCounter.AddElapsedTicks("Draw", sw.ElapsedTicks);','PerformanceCounter.AddElapsedTicks("Draw", sw.ElapsedTicks); PerfLog.Frame();')
           hook('Barotrauma/BarotraumaClient/ClientSource/Settings/SettingsMenu.cs','text: "FPS Info")','text: PerfLog.Recording ? "Record: On" : "Record: Off")\n                {\n                    OnClicked = (btn, obj) => { PerfLog.Toggle(); btn.Text = PerfLog.Recording ? "Record: On" : "Record: Off"; return false; }\n                };\n                new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "FPS Info")')
           END
