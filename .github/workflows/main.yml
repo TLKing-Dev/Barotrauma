@@ -369,7 +369,7 @@ jobs:
                   private static Character skillTarget;
                   private static GUIListBox list;
 
-                  private enum Tool { None, Water, Fire, Explosion, Teleport, Upgrade }
+                  private enum Tool { None, Water, Fire, Explosion, Teleport, Upgrade, Spawn }
                   private static Tool tool;
                   private static float fireTimer;
                   // Shared with the on-screen controls: { active tool, water/fire mode, action pressed }
@@ -449,6 +449,7 @@ jobs:
                               Add("Heal...", () => Show(Page.Heal));
                               Add("Revive...", () => Show(Page.Revive));
                               Add("Edit skills...", () => Show(Page.SkillCrew));
+                              Add("Item spawner...", () => Spawner());
                               break;
                           case Page.God:
                               Info($"Me: {(Character.Controlled?.GodMode == true ? "ON" : "OFF")}   Crew with god mode: {Crew().Count(c => c.GodMode)} / {Crew().Count}");
@@ -502,6 +503,105 @@ jobs:
                               Upgrades();
                               break;
                       }
+                  }
+
+                  // Item spawner: every item in the game, mods included
+                  private static ItemPrefab spawnPrefab;
+                  private static int spawnAmount = 1, spawnPage;
+                  private static bool spawnAtCursor;
+                  private static string spawnSearch = "";
+
+                  private static void Spawner()
+                  {
+                      box?.Close();
+                      box = new GUIMessageBox("Item spawner", "", new LocalizedString[] { "Back" }, new Vector2(0.65f, 0.95f));
+                      box.Buttons[0].OnClicked = (b, o) => { Show(Page.Core); return true; };
+                      RectTransform Area(float height) => new RectTransform(new Vector2(1f, height), box.Content.RectTransform);
+
+                      string Destination() => spawnAtCursor ? "Spawn to: CURSOR (tap to switch)" : "Spawn to: MY INVENTORY (tap to switch)";
+                      var destination = new GUIButton(Area(0.08f), Destination());
+                      destination.OnClicked = (b, o) => { spawnAtCursor = !spawnAtCursor; destination.Text = Destination(); return true; };
+
+                      var search = new GUITextBox(Area(0.08f), spawnSearch, createClearButton: true);
+
+                      var amountRow = new GUILayoutGroup(Area(0.08f), isHorizontal: true) { Stretch = true, RelativeSpacing = 0.02f };
+                      GUITextBlock amountLabel = null;
+                      void AmountButton(int change)
+                      {
+                          var button = new GUIButton(new RectTransform(new Vector2(0.18f, 1f), amountRow.RectTransform), change > 0 ? "+" + change : change.ToString());
+                          button.OnClicked = (b, o) =>
+                          {
+                              spawnAmount = System.Math.Clamp(spawnAmount + change, 1, 100);
+                              amountLabel.Text = "Amount: " + spawnAmount;
+                              return true;
+                          };
+                      }
+                      AmountButton(-10);
+                      AmountButton(-1);
+                      amountLabel = new GUITextBlock(new RectTransform(new Vector2(0.28f, 1f), amountRow.RectTransform), "Amount: " + spawnAmount, textAlignment: Alignment.Center);
+                      AmountButton(1);
+                      AmountButton(10);
+
+                      var results = new GUIListBox(Area(0.45f));
+                      var pages = new GUILayoutGroup(Area(0.08f), isHorizontal: true) { Stretch = true, RelativeSpacing = 0.02f };
+                      var previous = new GUIButton(new RectTransform(new Vector2(0.25f, 1f), pages.RectTransform), "<");
+                      var status = new GUITextBlock(new RectTransform(new Vector2(0.48f, 1f), pages.RectTransform), "", textAlignment: Alignment.Center);
+                      var next = new GUIButton(new RectTransform(new Vector2(0.25f, 1f), pages.RectTransform), ">");
+
+                      const int PerPage = 25;
+                      void Fill()
+                      {
+                          var found = ItemPrefab.Prefabs
+                              .Where(p => !p.HideInMenus && !string.IsNullOrWhiteSpace(p.Name.Value))
+                              .Where(p => p.Name.Value.Contains(spawnSearch, System.StringComparison.OrdinalIgnoreCase)
+                                  || p.Identifier.Value.Contains(spawnSearch, System.StringComparison.OrdinalIgnoreCase))
+                              .OrderBy(p => p.Name.Value).ToList();
+                          int last = System.Math.Max(0, (found.Count - 1) / PerPage);
+                          spawnPage = System.Math.Clamp(spawnPage, 0, last);
+                          previous.Enabled = spawnPage > 0;
+                          next.Enabled = spawnPage < last;
+                          status.Text = found.Count + " items - page " + (spawnPage + 1) + "/" + (last + 1);
+                          results.ClearChildren();
+                          foreach (var prefab in found.Skip(spawnPage * PerPage).Take(PerPage))
+                          {
+                              var item = prefab;
+                              var row = new GUIButton(new RectTransform(new Vector2(1f, 0.2f), results.Content.RectTransform), "", style: "ListBoxElement");
+                              var icon = item.InventoryIcon ?? item.Sprite;
+                              if (icon != null)
+                              {
+                                  new GUIImage(new RectTransform(new Vector2(0.15f, 0.9f), row.RectTransform, Anchor.CenterLeft), icon, scaleToFit: true)
+                                  {
+                                      Color = item.InventoryIcon != null ? item.InventoryIconColor : item.SpriteColor,
+                                      CanBeFocused = false
+                                  };
+                              }
+                              string label = item.Name.Value;
+                              if (item.ContentPackage != null && item.ContentPackage != ContentPackageManager.VanillaCorePackage) { label += " [" + item.ContentPackage.Name + "]"; }
+                              new GUITextBlock(new RectTransform(new Vector2(0.82f, 1f), row.RectTransform, Anchor.CenterRight), label, wrap: true) { CanBeFocused = false };
+                              row.OnClicked = (b, o) => { Spawn(item, status); return true; };
+                          }
+                          results.UpdateScrollBarSize();
+                      }
+                      previous.OnClicked = (b, o) => { spawnPage--; Fill(); return true; };
+                      next.OnClicked = (b, o) => { spawnPage++; Fill(); return true; };
+                      search.OnTextChanged += (textBox, text) => { spawnSearch = text.Trim(); spawnPage = 0; Fill(); return true; };
+                      Fill();
+                  }
+
+                  private static void Spawn(ItemPrefab prefab, GUITextBlock status)
+                  {
+                      Enable();
+                      if (spawnAtCursor)
+                      {
+                          spawnPrefab = prefab;
+                          box.Close();
+                          StartTool(Tool.Spawn);
+                          return;
+                      }
+                      var inventory = Character.Controlled?.Inventory;
+                      if (inventory == null) { status.Text = "No character to give it to"; return; }
+                      for (int i = 0; i < spawnAmount; i++) { Entity.Spawner?.AddItemToSpawnQueue(prefab, inventory); }
+                      status.Text = "Added " + spawnAmount + " x " + prefab.Name.Value;
                   }
 
                   private static void ToolButton(string name, Tool wanted)
@@ -564,6 +664,12 @@ jobs:
                               break;
                           case Tool.Teleport:
                               if (pressed) { Submarine.MainSub.SetPosition(position); StopTool(); }
+                              break;
+                          case Tool.Spawn:
+                              if (pressed && spawnPrefab != null)
+                              {
+                                  for (int i = 0; i < spawnAmount; i++) { Entity.Spawner?.AddItemToSpawnQueue(spawnPrefab, position); }
+                              }
                               break;
                           case Tool.Upgrade:
                               if (!pressed) { break; }
@@ -1868,7 +1974,7 @@ jobs:
             <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
             <uses-permission android:name="android.permission.INTERNET" />
             <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-            <application android:label="Baro Test" android:icon="@mipmap/appicon">
+            <application android:label="Barotrauma" android:icon="@mipmap/appicon">
               <activity android:name="org.libsdl.app.SDLActivity" android:exported="true"
                   android:screenOrientation="sensorLandscape"
                   android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden">
@@ -2071,7 +2177,7 @@ jobs:
                           act.Visibility = toolNow == 0 || painting ? ViewStates.Gone : ViewStates.Visible;
                           add.Text = toolNow == 1 ? "ADD\nWATER" : "ADD\nFIRE";
                           remove.Text = toolNow == 1 ? "DRAIN" : "PUT OUT";
-                          act.Text = toolNow == 3 ? "BOOM" : toolNow == 4 ? "GO" : "PICK";
+                          act.Text = toolNow == 3 ? "BOOM" : toolNow == 4 ? "GO" : toolNow == 6 ? "SPAWN" : "PICK";
                           Light(add, modeNow == 1);
                           Light(remove, modeNow == -1);
                       }
