@@ -957,6 +957,19 @@ jobs:
                   private static double lastFrame, secondStart, lastFlush, worst;
                   private static int frames, steps, secondSteps;
                   private static Counters secondBase, frameBase;
+                  private static int fastFrames;
+                  private static bool[] fastCore = new bool[0];
+                  private static int core = -1, mhz;
+                  private static double lastMhz;
+
+                  [System.Runtime.InteropServices.DllImport("libc")]
+                  private static extern int sched_getcpu();
+
+                  private static int ReadKhz(int cpu, string file)
+                  {
+                      try { return int.Parse(File.ReadAllText("/sys/devices/system/cpu/cpu" + cpu + "/cpufreq/" + file).Trim()); }
+                      catch (Exception) { return 0; }
+                  }
 
                   private struct Counters
                   {
@@ -978,7 +991,13 @@ jobs:
                       buffer.Clear();
                       buffer.AppendLine("# mods: " + string.Join(" | ", ContentPackageManager.EnabledPackages.All.Select(c => c.Name)));
                       buffer.AppendLine("# item saver: " + MapEntity.ItemSaver);
-                      buffer.AppendLine("time_s,type,screen,paused,fps,frame_ms,logic_steps,characters,active_characters,items,heap_mb,gc0,gc1,gc2,gc_pause_ms,methods_compiled," + string.Join(",", Parts));
+                      buffer.AppendLine("# gen0size: " + Environment.GetEnvironmentVariable("DOTNET_GCgen0size"));
+                      int[] max = Enumerable.Range(0, Environment.ProcessorCount).Select(n => ReadKhz(n, "cpuinfo_max_freq")).ToArray();
+                      fastCore = max.Select(m => m > max.Min()).ToArray();
+                      buffer.AppendLine("# core max MHz: " + string.Join(" ", max.Select(m => m / 1000)));
+                      fastFrames = 0;
+                      lastMhz = -1000;
+                      buffer.AppendLine("time_s,type,screen,paused,fps,frame_ms,logic_steps,characters,active_characters,items,heap_mb,gc0,gc1,gc2,gc_pause_ms,methods_compiled,fast_core_pct,core,core_mhz," + string.Join(",", Parts));
                       Array.Clear(frame, 0, frame.Length);
                       Array.Clear(second, 0, second.Length);
                       frames = steps = secondSteps = 0;
@@ -1021,20 +1040,24 @@ jobs:
                       double frameMs = now - lastFrame;
                       lastFrame = now;
                       Counters current = Counters.Now();
+                      try { core = sched_getcpu(); } catch (Exception) { core = -1; }
+                      int fast = core >= 0 && core < fastCore.Length && fastCore[core] ? 1 : 0;
+                      if (now - lastMhz >= 1000 || frameMs > SpikeMs) { lastMhz = now; mhz = core < 0 ? 0 : ReadKhz(core, "scaling_cur_freq") / 1000; }
                       lock (mutex)
                       {
                           frames++;
+                          fastFrames += fast;
                           secondSteps += steps;
                           worst = Math.Max(worst, frameMs);
-                          if (frameMs > SpikeMs) { Row(now, "spike", 1000 / frameMs, frameMs, steps, frameBase, current, frame, 1); }
+                          if (frameMs > SpikeMs) { Row(now, "spike", 1000 / frameMs, frameMs, steps, frameBase, current, frame, 1, fast * 100); }
                           for (int i = 0; i < Parts.Length; i++) { second[i] += frame[i]; frame[i] = 0; }
                           steps = 0;
                           if (now - secondStart >= 1000)
                           {
                               // fps and timings are per-frame averages, frame_ms is the worst frame of the second
-                              Row(now, "second", frames * 1000 / (now - secondStart), worst, secondSteps, secondBase, current, second, frames);
+                              Row(now, "second", frames * 1000 / (now - secondStart), worst, secondSteps, secondBase, current, second, frames, fastFrames * 100 / frames);
                               Array.Clear(second, 0, second.Length);
-                              frames = secondSteps = 0;
+                              frames = secondSteps = fastFrames = 0;
                               worst = 0;
                               secondStart = now;
                               secondBase = current;
@@ -1044,7 +1067,7 @@ jobs:
                       if (now - lastFlush >= 5000) { lastFlush = now; Flush(); }
                   }
 
-                  private static void Row(double now, string type, double fps, double frameMs, int logicSteps, Counters from, Counters to, long[] ticks, int count)
+                  private static void Row(double now, string type, double fps, double frameMs, int logicSteps, Counters from, Counters to, long[] ticks, int count, int fastPct)
                   {
                       var c = CultureInfo.InvariantCulture;
                       buffer.Append((now / 1000).ToString("0.00", c)).Append(',').Append(type).Append(',')
@@ -1053,7 +1076,7 @@ jobs:
                           .Append(Character.CharacterList.Count).Append(',').Append(Character.CharacterList.Count(ch => ch.Enabled)).Append(',')
                           .Append(Item.ItemList.Count).Append(',').Append(GC.GetTotalMemory(false) / 1048576).Append(',')
                           .Append(to.Gc0 - from.Gc0).Append(',').Append(to.Gc1 - from.Gc1).Append(',').Append(to.Gc2 - from.Gc2).Append(',')
-                          .Append((to.GcPause - from.GcPause).ToString("0.0", c)).Append(',').Append(to.Jit - from.Jit);
+                          .Append((to.GcPause - from.GcPause).ToString("0.0", c)).Append(',').Append(to.Jit - from.Jit).Append(',').Append(fastPct).Append(',').Append(core).Append(',').Append(mhz);
                       foreach (long t in ticks) { buffer.Append(',').Append((t * 1000.0 / Stopwatch.Frequency / count).ToString("0.00", c)); }
                       buffer.AppendLine();
                   }
@@ -1086,6 +1109,9 @@ jobs:
           int SDL_main(int argc, char **argv) { if (callback) callback(); return 0; }
           END
 
+          cat > app/env.txt <<'END'
+          DOTNET_GCgen0size=4000000
+          END
           cat > app/BaroTest.csproj <<'END'
           <Project Sdk="Microsoft.NET.Sdk">
             <PropertyGroup>
@@ -1103,6 +1129,7 @@ jobs:
             </PropertyGroup>
             <ItemGroup>
               <AndroidNativeLibrary Include="libs/arm64-v8a/*.so" />
+              <AndroidEnvironment Include="env.txt" />
               <AndroidJavaSource Remove="java/*.java" />
               <AndroidJavaSource Include="java/*.java" Bind="false" />
               <ProjectReference Include="../Libraries/MonoGame.Framework/Src/MonoGame.Framework/MonoGame.Framework.Linux.NetStandard.csproj" />
