@@ -986,6 +986,31 @@ jobs:
                   private static bool[] fastCore = new bool[0];
                   private static int core = -1, mhz;
                   private static double lastMhz;
+                  private static string phone = "";
+                  private static double lastPhone;
+
+                  // value of a "Name:  123 kB" line, in MB
+                  private static long Megabytes(string[] lines, string name)
+                  {
+                      string line = lines.FirstOrDefault(l => l.StartsWith(name));
+                      if (line == null) { return -1; }
+                      var parts = line.Split(new[] { ' ', (char)9 }, StringSplitOptions.RemoveEmptyEntries);
+                      return long.TryParse(parts[1], out long kb) ? kb / 1024 : -1;
+                  }
+
+                  private static string ReadPhone()
+                  {
+                      string memory = ",,,";
+                      try
+                      {
+                          var own = File.ReadAllLines("/proc/self/status");
+                          var all = File.ReadAllLines("/proc/meminfo");
+                          memory = Megabytes(own, "VmRSS:") + "," + Megabytes(own, "VmSwap:") + "," + Megabytes(all, "MemAvailable:") + "," + Megabytes(all, "SwapFree:");
+                      }
+                      catch (Exception) { }
+                      int limit = Enumerable.Range(0, fastCore.Length).Where(n => fastCore[n]).Select(n => ReadKhz(n, "scaling_max_freq")).Where(k => k > 0).DefaultIfEmpty(0).Min();
+                      return memory + "," + limit / 1000;
+                  }
 
                   [System.Runtime.InteropServices.DllImport("libc")]
                   private static extern int sched_getcpu();
@@ -1022,7 +1047,8 @@ jobs:
                       buffer.AppendLine("# core max MHz: " + string.Join(" ", max.Select(m => m / 1000)));
                       fastFrames = 0;
                       lastMhz = -1000;
-                      buffer.AppendLine("time_s,type,screen,paused,fps,frame_ms,logic_steps,characters,active_characters,items,heap_mb,gc0,gc1,gc2,gc_pause_ms,methods_compiled,fast_core_pct,core,core_mhz," + string.Join(",", Parts));
+                      lastPhone = -1000;
+                      buffer.AppendLine("time_s,type,screen,paused,fps,frame_ms,logic_steps,characters,active_characters,items,heap_mb,gc0,gc1,gc2,gc_pause_ms,methods_compiled,fast_core_pct,core,core_mhz,game_ram_mb,game_swap_mb,phone_free_mb,phone_swap_free_mb,fast_limit_mhz," + string.Join(",", Parts));
                       Array.Clear(frame, 0, frame.Length);
                       Array.Clear(second, 0, second.Length);
                       frames = steps = secondSteps = 0;
@@ -1068,6 +1094,7 @@ jobs:
                       try { core = sched_getcpu(); } catch (Exception) { core = -1; }
                       int fast = core >= 0 && core < fastCore.Length && fastCore[core] ? 1 : 0;
                       if (now - lastMhz >= 1000 || frameMs > SpikeMs) { lastMhz = now; mhz = core < 0 ? 0 : ReadKhz(core, "scaling_cur_freq") / 1000; }
+                      if (now - lastPhone >= 1000) { lastPhone = now; phone = ReadPhone(); }
                       lock (mutex)
                       {
                           frames++;
@@ -1101,7 +1128,7 @@ jobs:
                           .Append(Character.CharacterList.Count).Append(',').Append(Character.CharacterList.Count(ch => ch.Enabled)).Append(',')
                           .Append(Item.ItemList.Count).Append(',').Append(GC.GetTotalMemory(false) / 1048576).Append(',')
                           .Append(to.Gc0 - from.Gc0).Append(',').Append(to.Gc1 - from.Gc1).Append(',').Append(to.Gc2 - from.Gc2).Append(',')
-                          .Append((to.GcPause - from.GcPause).ToString("0.0", c)).Append(',').Append(to.Jit - from.Jit).Append(',').Append(fastPct).Append(',').Append(core).Append(',').Append(mhz);
+                          .Append((to.GcPause - from.GcPause).ToString("0.0", c)).Append(',').Append(to.Jit - from.Jit).Append(',').Append(fastPct).Append(',').Append(core).Append(',').Append(mhz).Append(',').Append(phone);
                       foreach (long t in ticks) { buffer.Append(',').Append((t * 1000.0 / Stopwatch.Frequency / count).ToString("0.00", c)); }
                       buffer.AppendLine();
                   }
@@ -2929,6 +2956,27 @@ jobs:
                   }
               }
 
+              // why Android closed the game the last few times
+              static void LogExits(string dir)
+              {
+                  try
+                  {
+                      if (!OperatingSystem.IsAndroidVersionAtLeast(30)) return;
+                      var manager = (ActivityManager)instance.GetSystemService(Android.Content.Context.ActivityService);
+                      var text = new System.Text.StringBuilder();
+                      foreach (var info in manager.GetHistoricalProcessExitReasons(instance.PackageName, 0, 10))
+                      {
+                          var time = DateTimeOffset.FromUnixTimeMilliseconds(info.Timestamp).ToLocalTime();
+                          text.AppendLine($"{time:yyyy-MM-dd HH:mm:ss}  reason={info.Reason}  status={info.Status}  ram={info.Rss / 1024}MB  {info.Description}");
+                      }
+                      System.IO.File.WriteAllText(dir + "/exit-reasons.txt", text.ToString());
+                  }
+                  catch (Exception e)
+                  {
+                      try { System.IO.File.WriteAllText(dir + "/exit-reasons.txt", e.ToString()); } catch { }
+                  }
+              }
+
               [UnmanagedCallersOnly]
               static void Run()
               {
@@ -2951,6 +2999,7 @@ jobs:
                       }
                       System.IO.Directory.SetCurrentDirectory(dir);
                       BackupSaves(dir);
+                      LogExits(dir);
                       System.Reflection.Assembly.Load("Barotrauma")
                           .GetType("Barotrauma.Program", true)
                           .GetMethod("Main", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)
