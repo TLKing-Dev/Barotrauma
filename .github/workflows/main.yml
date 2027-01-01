@@ -989,6 +989,99 @@ jobs:
                   private static string phone = "";
                   private static double lastPhone;
 
+                  // per-item timing, written to a second file next to the main one
+                  private class ItemCost { public long Ticks, Calls; public string Components; }
+                  private static readonly Dictionary<(Prefab, string), ItemCost> itemCosts = new Dictionary<(Prefab, string), ItemCost>();
+                  private static readonly HashSet<System.Reflection.MethodBase> hooked = new HashSet<System.Reflection.MethodBase>();
+                  private static System.Reflection.FieldInfo modDirect;
+                  private static int timed, quietSeconds;
+                  private static long totalSteps;
+                  private static double lastHook, lastItemSave;
+                  private static bool hookFailed;
+                  private const string HookId = "perflog.items";
+
+                  private static void HookItems()
+                  {
+                      try
+                      {
+                          var harmony = new HarmonyLib.Harmony(HookId);
+                          var start = new HarmonyLib.HarmonyMethod(typeof(PerfLog), nameof(ItemStart));
+                          var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+                          // Better Performance updates items with its own function instead of Item.Update
+                          foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+                          {
+                              var type = assembly.GetType("BaroTurbo.MapEntitySparseLoopOpt");
+                              var direct = type?.GetMethod("UpdateActiveItemUltraFast", flags);
+                              if (direct == null) { continue; }
+                              modDirect = type.GetField("canDirectItemUpdate", flags);
+                              if (hooked.Add(direct)) { harmony.Patch(direct, prefix: start, postfix: new HarmonyLib.HarmonyMethod(typeof(PerfLog), nameof(ModItemEnd))); }
+                          }
+                          // without the mod, or when it falls back to the game's function, time Item.Update
+                          if (modDirect == null || !(bool)modDirect.GetValue(null) || quietSeconds >= 10)
+                          {
+                              var update = typeof(Item).GetMethod(nameof(Item.Update), new[] { typeof(float), typeof(Camera) });
+                              if (hooked.Add(update)) { harmony.Patch(update, prefix: start, postfix: new HarmonyLib.HarmonyMethod(typeof(PerfLog), nameof(GameItemEnd))); }
+                          }
+                      }
+                      catch (Exception e)
+                      {
+                          if (!hookFailed) { buffer.AppendLine("# item timing failed: " + e.Message); }
+                          hookFailed = true;
+                      }
+                  }
+
+                  private static void UnhookItems()
+                  {
+                      var harmony = new HarmonyLib.Harmony(HookId);
+                      foreach (var method in hooked) { harmony.Unpatch(method, HarmonyLib.HarmonyPatchType.All, HookId); }
+                      hooked.Clear();
+                  }
+
+                  private static void ItemStart(out long __state) { __state = Stopwatch.GetTimestamp(); }
+                  private static void ModItemEnd(Item __0, long __state) { AddItem(__0, Stopwatch.GetTimestamp() - __state); }
+                  private static void GameItemEnd(Item __instance, long __state) { AddItem(__instance, Stopwatch.GetTimestamp() - __state); }
+
+                  private static void AddItem(Item item, long ticks)
+                  {
+                      if (!Recording || item?.Prefab == null) { return; }
+                      timed++;
+                      string state = item.ParentInventory != null ? (item.GetRootInventoryOwner() is Character ? "carried" : "stored") :
+                          item.body != null && item.body.Enabled ? "loose" : "installed";
+                      var key = ((Prefab)item.Prefab, state);
+                      if (!itemCosts.TryGetValue(key, out ItemCost cost))
+                      {
+                          itemCosts[key] = cost = new ItemCost { Components = string.Join("+", item.Components.Select(x => x.GetType().Name).Distinct()) };
+                      }
+                      cost.Ticks += ticks;
+                      cost.Calls++;
+                  }
+
+                  private static string Quote(string text)
+                  {
+                      char q = (char)34;
+                      return q + (text ?? "").Replace(q.ToString(), "'") + q;
+                  }
+
+                  private static void SaveItems()
+                  {
+                      if (itemCosts.Count == 0 || totalSteps == 0) { return; }
+                      var c = CultureInfo.InvariantCulture;
+                      double all = itemCosts.Values.Sum(v => v.Ticks);
+                      var text = new StringBuilder();
+                      text.AppendLine("# item saver: " + MapEntity.ItemSaver + ", logic steps: " + totalSteps);
+                      text.AppendLine("item,mod,state,share_pct,ms_per_step,updates_per_step,us_per_update,components");
+                      foreach (var pair in itemCosts.OrderByDescending(p => p.Value.Ticks))
+                      {
+                          double ms = pair.Value.Ticks * 1000.0 / Stopwatch.Frequency;
+                          text.Append(pair.Key.Item1.Identifier.ToString()).Append(',').Append(Quote(pair.Key.Item1.ContentPackage?.Name)).Append(',')
+                              .Append(pair.Key.Item2).Append(',').Append((pair.Value.Ticks * 100 / all).ToString("0.00", c)).Append(',')
+                              .Append((ms / totalSteps).ToString("0.0000", c)).Append(',').Append(((double)pair.Value.Calls / totalSteps).ToString("0.00", c)).Append(',')
+                              .Append((ms * 1000 / pair.Value.Calls).ToString("0.0", c)).Append(',').AppendLine(pair.Value.Components);
+                      }
+                      string file = path.Replace(".csv", "-items.csv"), content = text.ToString();
+                      writer = writer.ContinueWith(_ => { try { File.WriteAllText(file, content); } catch (Exception) { } }, TaskScheduler.Default);
+                  }
+
                   // value of a "Name:  123 kB" line, in MB
                   private static long Megabytes(string[] lines, string name)
                   {
@@ -1036,7 +1129,7 @@ jobs:
 
                   public static void Toggle()
                   {
-                      if (Recording) { Recording = false; Flush(); return; }
+                      if (Recording) { Recording = false; Flush(); SaveItems(); UnhookItems(); return; }
                       path = "perf-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".csv";
                       buffer.Clear();
                       buffer.AppendLine("# mods: " + string.Join(" | ", ContentPackageManager.EnabledPackages.All.Select(c => c.Name)));
@@ -1048,6 +1141,13 @@ jobs:
                       fastFrames = 0;
                       lastMhz = -1000;
                       lastPhone = -1000;
+                      itemCosts.Clear();
+                      UnhookItems();
+                      modDirect = null;
+                      timed = quietSeconds = 0;
+                      totalSteps = 0;
+                      lastHook = -1000; lastItemSave = 0;
+                      hookFailed = false;
                       buffer.AppendLine("time_s,type,screen,paused,fps,frame_ms,logic_steps,characters,active_characters,items,heap_mb,gc0,gc1,gc2,gc_pause_ms,methods_compiled,fast_core_pct,core,core_mhz,game_ram_mb,game_swap_mb,phone_free_mb,phone_swap_free_mb,fast_limit_mhz," + string.Join(",", Parts));
                       Array.Clear(frame, 0, frame.Length);
                       Array.Clear(second, 0, second.Length);
@@ -1100,6 +1200,7 @@ jobs:
                           frames++;
                           fastFrames += fast;
                           secondSteps += steps;
+                          totalSteps += steps;
                           worst = Math.Max(worst, frameMs);
                           if (frameMs > SpikeMs) { Row(now, "spike", 1000 / frameMs, frameMs, steps, frameBase, current, frame, 1, fast * 100); }
                           for (int i = 0; i < Parts.Length; i++) { second[i] += frame[i]; frame[i] = 0; }
@@ -1116,6 +1217,17 @@ jobs:
                           }
                       }
                       frameBase = current;
+                      if (now - lastHook >= 1000)
+                      {
+                          lastHook = now;
+                          if (Screen.Selected is GameScreen && !GameMain.Instance.Paused)
+                          {
+                              quietSeconds = timed == 0 && Item.ItemList.Count > 0 ? quietSeconds + 1 : 0;
+                              HookItems();
+                          }
+                          timed = 0;
+                      }
+                      if (now - lastItemSave >= 30000) { lastItemSave = now; SaveItems(); }
                       if (now - lastFlush >= 5000) { lastFlush = now; Flush(); }
                   }
 
