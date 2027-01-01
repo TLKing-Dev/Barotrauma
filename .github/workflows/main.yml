@@ -167,6 +167,8 @@ jobs:
                   private static float padX, padY;
                   private static int tapStart;
                   private static bool tapping, dragging;
+                  private static int orderTapTime;
+                  private static bool orderTap;
           private static int dragStart;
 
                   private static MouseState ApplyTouch(MouseState m)
@@ -206,6 +208,7 @@ jobs:
                               if (pad[2] > 0) { tapping = true; tapStart = System.Environment.TickCount; }
                               if (pad[7] > 0 && !dragging) { dragStart = System.Environment.TickCount; }
                     dragging = pad[7] > 0;
+                    if (pad[8] > 0) { orderTap = true; orderTapTime = System.Environment.TickCount; pad[8] = 0; }
                     pad[0] = pad[1] = pad[2] = pad[6] = 0;
                           }
                       }
@@ -213,7 +216,7 @@ jobs:
             if (!aiming && dragging && System.Environment.TickCount - dragStart >= 60) { click = true; }
             if (tapping)
                       {
-                          if (System.Environment.TickCount - tapStart < 80) { click |= !aiming; }
+                          if (System.Environment.TickCount - tapStart < 80) { click |= !aiming || CrewManager.IsCommandInterfaceOpen; }
                           else { tapping = false; }
                       }
                       return new MouseState(x, y, m.ScrollWheelValue,
@@ -221,9 +224,31 @@ jobs:
                           keys.IsKeyDown(Keys.F10) ? ButtonState.Pressed : m.RightButton, m.XButton1, m.XButton2);
                   }
 
+                  public static bool TakeOrderTap()
+                  {
+                      bool wanted = orderTap && System.Environment.TickCount - orderTapTime < 500;
+                      orderTap = false;
+                      return wanted;
+                  }
+
                   public static void UpdateVariable()"""
           game('PlayerInput.cs','latestMouseState = Mouse.GetState();','latestMouseState = ApplyTouch(Mouse.GetState());')
           game('PlayerInput.cs','public static void UpdateVariable()',touch)
+          game('GameSession/CrewManager.cs','if (!WasCommandInterfaceDisabledThisUpdate &&',"""
+            // second finger on the touchpad: orders for whatever the pointer is on
+            bool orderTapped = PlayerInput.TakeOrderTap();
+            if (orderTapped && commandFrame == null && CanIssueOrders && GameMain.GameSession?.Campaign is not { ShowCampaignUI: true } &&
+                Character.Controlled?.SelectedItem?.Prefab is not { DisableCommandMenuWhenSelected: true } &&
+                FindEntityContext() is Entity orderTarget && (orderTarget is not Item orderItem || orderItem.IsPlayerTeamInteractable))
+            {
+                CreateCommandUI(orderTarget, true);
+                SoundPlayer.PlayUISound(GUISoundType.PopupMenu);
+            }
+            else if (commandFrame != null && PlayerInput.PrimaryMouseButtonClicked() && GUI.MouseOn?.IsChildOf(commandFrame) != true)
+            {
+                DisableCommandUI();
+            }
+            if (!WasCommandInterfaceDisabledThisUpdate &&""")
           editbutton = """private void CreateBottomButtons()
                   {
                       if (true) // main menu and pause menu
@@ -2246,7 +2271,7 @@ jobs:
                       Send(want[i] ? KeyEventActions.Down : KeyEventActions.Up, moveKeys[i]);
                   }
               });
-              var pad = new float[] { 0, 0, 0, 1, 0, 0, 0, 0 };
+              var pad = new float[] { 0, 0, 0, 1, 0, 0, 0, 0, 0 };
               System.AppContext.SetData("pad", pad);
               var touchPad = new TouchPad(activity, pad);
 
@@ -2422,6 +2447,7 @@ jobs:
               float lastX, lastY, startX, startY;
               long startTime;
               bool moved, dragging;
+              int primary = -1; // the finger that moves the pointer
               readonly Java.Lang.Runnable hold;
 
               public TouchPad(Android.Content.Context context, float[] pad) : base(context)
@@ -2442,18 +2468,36 @@ jobs:
               public override bool OnTouchEvent(MotionEvent e)
               {
                   var a = e.ActionMasked;
-                  float x = e.GetX(), y = e.GetY();
                   float slop = 10 * Resources.DisplayMetrics.Density;
-                  if (a == MotionEventActions.Down)
+                  bool down = a == MotionEventActions.Down || a == MotionEventActions.PointerDown;
+                  if (a == MotionEventActions.Down) { primary = -1; }
+                  if (down && primary < 0)
                   {
-                      startX = lastX = x;
-                      startY = lastY = y;
+                      int first = e.ActionIndex;
+                      primary = e.GetPointerId(first);
+                      startX = lastX = e.GetX(first);
+                      startY = lastY = e.GetY(first);
                       startTime = e.EventTime;
                       moved = dragging = false;
                       PostDelayed(hold, 350);
                   }
+                  else if (down)
+                  {
+                      // Second finger: open the order menu, unless the first one is dragging something.
+                      bool realDrag = dragging && (MathF.Abs(lastX - startX) > slop || MathF.Abs(lastY - startY) > slop);
+                      if (!realDrag)
+                      {
+                          RemoveCallbacks(hold);
+                          if (dragging) { lock (pad) { pad[7] = 0; } dragging = false; }
+                          moved = true; // lifting the first finger must not click
+                          lock (pad) { pad[8] = 1; }
+                      }
+                  }
                   else if (a == MotionEventActions.Move)
                   {
+                      int i = e.FindPointerIndex(primary);
+                      if (i < 0) { return true; }
+                      float x = e.GetX(i), y = e.GetY(i);
                       if (!dragging && (MathF.Abs(x - startX) > slop || MathF.Abs(y - startY) > slop))
                       {
                           moved = true;
@@ -2470,15 +2514,18 @@ jobs:
                           lastY = y;
                       }
                   }
-                  else if (a == MotionEventActions.Up || a == MotionEventActions.Cancel)
+                  else if (a == MotionEventActions.Up || a == MotionEventActions.Cancel ||
+                      (a == MotionEventActions.PointerUp && e.GetPointerId(e.ActionIndex) == primary))
                   {
+                      if (primary < 0) { return true; }
+                      primary = -1;
                       RemoveCallbacks(hold);
                       if (dragging)
                       {
                           lock (pad) { pad[7] = 0; }
                           dragging = false;
                       }
-                      else if (a == MotionEventActions.Up && !moved && e.EventTime - startTime < 350)
+                      else if (a != MotionEventActions.Cancel && !moved && e.EventTime - startTime < 350)
                       {
                           lock (pad) { pad[2] = 1; }
                       }
