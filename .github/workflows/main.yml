@@ -1134,6 +1134,7 @@ jobs:
                       buffer.Clear();
                       buffer.AppendLine("# mods: " + string.Join(" | ", ContentPackageManager.EnabledPackages.All.Select(c => c.Name)));
                       buffer.AppendLine("# item saver: " + MapEntity.ItemSaver);
+                      buffer.AppendLine("# half textures: " + GameSettings.CurrentConfig.Graphics.HalfTextures);
                       buffer.AppendLine("# gen0size: " + Environment.GetEnvironmentVariable("DOTNET_GCgen0size"));
                       int[] max = Enumerable.Range(0, Environment.ProcessorCount).Select(n => ReadKhz(n, "cpuinfo_max_freq")).ToArray();
                       fastCore = max.Select(m => m > max.Min()).ToArray();
@@ -1148,7 +1149,7 @@ jobs:
                       totalSteps = 0;
                       lastHook = -1000; lastItemSave = 0;
                       hookFailed = false;
-                      buffer.AppendLine("time_s,type,screen,paused,fps,frame_ms,logic_steps,characters,active_characters,items,heap_mb,gc0,gc1,gc2,gc_pause_ms,methods_compiled,fast_core_pct,core,core_mhz,game_ram_mb,game_swap_mb,phone_free_mb,phone_swap_free_mb,fast_limit_mhz," + string.Join(",", Parts));
+                      buffer.AppendLine("time_s,type,screen,paused,fps,frame_ms,logic_steps,characters,active_characters,items,heap_mb,gc0,gc1,gc2,gc_pause_ms,methods_compiled,fast_core_pct,core,core_mhz,game_ram_mb,game_swap_mb,phone_free_mb,phone_swap_free_mb,fast_limit_mhz,texture_mb," + string.Join(",", Parts));
                       Array.Clear(frame, 0, frame.Length);
                       Array.Clear(second, 0, second.Length);
                       frames = steps = secondSteps = 0;
@@ -1240,7 +1241,7 @@ jobs:
                           .Append(Character.CharacterList.Count).Append(',').Append(Character.CharacterList.Count(ch => ch.Enabled)).Append(',')
                           .Append(Item.ItemList.Count).Append(',').Append(GC.GetTotalMemory(false) / 1048576).Append(',')
                           .Append(to.Gc0 - from.Gc0).Append(',').Append(to.Gc1 - from.Gc1).Append(',').Append(to.Gc2 - from.Gc2).Append(',')
-                          .Append((to.GcPause - from.GcPause).ToString("0.0", c)).Append(',').Append(to.Jit - from.Jit).Append(',').Append(fastPct).Append(',').Append(core).Append(',').Append(mhz).Append(',').Append(phone);
+                          .Append((to.GcPause - from.GcPause).ToString("0.0", c)).Append(',').Append(to.Jit - from.Jit).Append(',').Append(fastPct).Append(',').Append(core).Append(',').Append(mhz).Append(',').Append(phone).Append(',').Append(Microsoft.Xna.Framework.Graphics.Texture2D.LiveBytes / 1048576);
                       foreach (long t in ticks) { buffer.Append(',').Append((t * 1000.0 / Stopwatch.Frequency / count).ToString("0.00", c)); }
                       buffer.AppendLine();
                   }
@@ -1260,6 +1261,122 @@ jobs:
               s=open(p,'rb').read(); assert s.count(a.encode())==1,(p,a); open(p,'wb').write(s.replace(a.encode(),b.encode()))
           hook('Barotrauma/BarotraumaClient/ClientSource/GameMain.cs','PerformanceCounter.AddElapsedTicks("Draw", sw.ElapsedTicks);','PerformanceCounter.AddElapsedTicks("Draw", sw.ElapsedTicks); PerfLog.Frame();')
           hook('Barotrauma/BarotraumaClient/ClientSource/Settings/SettingsMenu.cs','text: "FPS Info")','text: PerfLog.Recording ? "Record: On" : "Record: Off")\n                {\n                    OnClicked = (btn, obj) => { PerfLog.Toggle(); btn.Text = PerfLog.Recording ? "Record: On" : "Record: Off"; return false; }\n                };\n                new GUIButton(new RectTransform(new Vector2(1.0f, 1.0f), bottom.RectTransform), text: "FPS Info")')
+          # Textures: optional half-size GPU copies, and no unused mipmaps
+          def tex(p,a,b):
+              s=open(p,'rb').read().decode('utf-8')
+              crlf='\r\n' in s
+              s=s.replace('\r\n','\n')
+              assert s.count(a)==1,(p,a,s.count(a))
+              s=s.replace(a,b)
+              open(p,'wb').write((s.replace('\n','\r\n') if crlf else s).encode('utf-8'))
+          gl=mg+'Graphics/Texture2D.OpenGL.cs'
+          tex(gl,'private void PlatformConstruct(int width, int height, bool mipmap, SurfaceFormat format, SurfaceType type, bool shared)\n        {',"""// set by the texture loader just before creating a texture it wants stored at half size
+                  public static bool HalveNext;
+                  public static long LiveBytes;
+                  private bool halved;
+                  private long gpuBytes;
+
+                  protected override void Dispose(bool disposing)
+                  {
+                      System.Threading.Interlocked.Add(ref LiveBytes, -System.Threading.Interlocked.Exchange(ref gpuBytes, 0));
+                      base.Dispose(disposing);
+                  }
+
+                  // average each 2x2 block of premultiplied RGBA pixels
+                  private static unsafe byte[] Halve(byte* source, int w, int h)
+                  {
+                      int hw = (w + 1) / 2, hh = (h + 1) / 2;
+                      var result = new byte[hw * hh * 4];
+                      for (int y = 0; y < hh; y++)
+                      {
+                          int y0 = 2 * y, y1 = Math.Min(y0 + 1, h - 1);
+                          for (int x = 0; x < hw; x++)
+                          {
+                              int x0 = 2 * x, x1 = Math.Min(x0 + 1, w - 1);
+                              for (int c = 0; c < 4; c++)
+                              {
+                                  result[(y * hw + x) * 4 + c] = (byte)((source[(y0 * w + x0) * 4 + c] + source[(y0 * w + x1) * 4 + c] +
+                                      source[(y1 * w + x0) * 4 + c] + source[(y1 * w + x1) * 4 + c] + 2) / 4);
+                              }
+                          }
+                      }
+                      return result;
+                  }
+
+                  private void PlatformConstruct(int width, int height, bool mipmap, SurfaceFormat format, SurfaceType type, bool shared)
+                  {
+                      halved = HalveNext && format == SurfaceFormat.Color && !mipmap;
+                      HalveNext = false;
+                      gpuBytes = halved ? (long)((width + 1) / 2) * ((height + 1) / 2) * 4 : (long)width * height * (format == SurfaceFormat.Color ? 4 : 1);
+                      if (mipmap) { gpuBytes = gpuBytes * 4 / 3; }
+                      System.Threading.Interlocked.Add(ref LiveBytes, gpuBytes);""")
+          tex(gl,'int w = width;\n                int h = height;\n                int level = 0;','int w = halved ? (width + 1) / 2 : width;\n                int h = halved ? (height + 1) / 2 : height;\n                int level = 0;')
+          tex(gl,'GL.TexImage2D(TextureTarget.Texture2D, level, glInternalFormat, w, h, 0, glFormat, glType, dataPtr);',"""if (halved)
+                                  {
+                                      unsafe
+                                      {
+                                          byte[] small = Halve((byte*)dataPtr, w, h);
+                                          fixed (byte* p = small) { GL.TexImage2D(TextureTarget.Texture2D, level, glInternalFormat, (w + 1) / 2, (h + 1) / 2, 0, glFormat, glType, (IntPtr)p); }
+                                      }
+                                  }
+                                  else
+                                  {
+                                      GL.TexImage2D(TextureTarget.Texture2D, level, glInternalFormat, w, h, 0, glFormat, glType, dataPtr);
+                                  }""")
+          # mipmaps are only sampled when the texture was created with them
+          tex(gl,'if (CurrentPlatform.OS != OS.MacOSX)\n                    {\n                        GL.GenerateMipmap','if (CurrentPlatform.OS != OS.MacOSX && LevelCount > 1)\n                    {\n                        GL.GenerateMipmap')
+          tex(gl,"""GL.TexSubImage2D(TextureTarget.Texture2D, level, rect.X, rect.Y,
+                                      rect.Width, rect.Height, glFormat, glType, dataPtr);""","""if (halved)
+                                  {
+                                      int x0 = (rect.X + 1) / 2, y0 = (rect.Y + 1) / 2, sw = (rect.Right + 1) / 2 - x0, sh = (rect.Bottom + 1) / 2 - y0;
+                                      if (sw > 0 && sh > 0)
+                                      {
+                                          unsafe
+                                          {
+                                              var small = new uint[sw * sh];
+                                              uint* source = (uint*)dataPtr;
+                                              for (int y = 0; y < sh; y++)
+                                              {
+                                                  for (int x = 0; x < sw; x++) { small[y * sw + x] = source[(2 * (y0 + y) - rect.Y) * rect.Width + 2 * (x0 + x) - rect.X]; }
+                                              }
+                                              fixed (uint* p = small) { GL.TexSubImage2D(TextureTarget.Texture2D, level, x0, y0, sw, sh, glFormat, glType, (IntPtr)p); }
+                                          }
+                                      }
+                                  }
+                                  else
+                                  {
+                                      GL.TexSubImage2D(TextureTarget.Texture2D, level, rect.X, rect.Y,
+                                          rect.Width, rect.Height, glFormat, glType, dataPtr);
+                                  }""")
+          tex(gl,'GL.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, this.glFormat, this.glType, data);',"""if (halved)
+                      {
+                          // read the small copy and stretch it back to the size the caller expects
+                          int hw = (Width + 1) / 2, hh = (Height + 1) / 2;
+                          var small = new uint[hw * hh];
+                          GL.ReadPixels(0, 0, hw, hh, this.glFormat, this.glType, small);
+                          var handle = GCHandle.Alloc(data, GCHandleType.Pinned);
+                          try
+                          {
+                              unsafe
+                              {
+                                  uint* target = (uint*)((byte*)handle.AddrOfPinnedObject() + startIndex * ReflectionHelpers.SizeOf<T>.Get());
+                                  for (int y = 0; y < rect.Height; y++)
+                                  {
+                                      for (int x = 0; x < rect.Width; x++) { target[y * rect.Width + x] = small[(rect.Y + y) / 2 * hw + (rect.X + x) / 2]; }
+                                  }
+                              }
+                          }
+                          finally { handle.Free(); }
+                      }
+                      else
+                      {
+                          GL.ReadPixels(rect.X, rect.Y, rect.Width, rect.Height, this.glFormat, this.glType, data);
+                      }""")
+          tex('Barotrauma/BarotraumaShared/SharedSource/Settings/GameSettings.cs','public bool CompressTextures;','public bool CompressTextures;\n                public bool HalfTextures;')
+          tex('Barotrauma/BarotraumaClient/ClientSource/Utils/TextureLoader.cs','tex = new Texture2D(_graphicsDevice, width, height, mipmap, format);',"""// menus and small images stay full size
+                              Texture2D.HalveNext = GameSettings.CurrentConfig.Graphics.HalfTextures && compress && width >= 256 && height >= 256 &&
+                                  path?.Contains("Content/UI") != true;
+                              tex = new Texture2D(_graphicsDevice, width, height, mipmap, format);""")
           END
           python3 patch.py
       - name: Write app files
@@ -2313,7 +2430,7 @@ jobs:
             <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
             <uses-permission android:name="android.permission.INTERNET" />
             <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-            <application android:label="Barotrauma" android:icon="@mipmap/appicon">
+            <application android:appCategory="game" android:label="Barotrauma" android:icon="@mipmap/appicon">
               <activity android:name="org.libsdl.app.SDLActivity" android:exported="true"
                   android:screenOrientation="sensorLandscape"
                   android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden">
