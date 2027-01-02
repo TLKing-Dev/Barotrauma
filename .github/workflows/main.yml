@@ -196,12 +196,18 @@ jobs:
                             padX = System.Math.Clamp(pad[4] * GameMain.GraphicsWidth, 0, GameMain.GraphicsWidth - 1);
                             padY = System.Math.Clamp(pad[5] * GameMain.GraphicsHeight, 0, GameMain.GraphicsHeight - 1);
                         }
+                            if (AimAssist.Steer(keys.IsKeyDown(Keys.F10), pad[0], pad[1], out Vector2 locked))
+                            {
+                                padX = System.Math.Clamp(locked.X, 0, GameMain.GraphicsWidth - 1);
+                                padY = System.Math.Clamp(locked.Y, 0, GameMain.GraphicsHeight - 1);
+                            }
                         x = (int)padX;
                                   y = (int)padY;
                                   if (x != m.X || y != m.Y) { Mouse.SetPosition(x, y); }
                               }
                               else
                               {
+                                  AimAssist.Reset(); // direct touch mode: no assist
                                   padX = x;
                                   padY = y;
                               }
@@ -1377,6 +1383,144 @@ jobs:
                               Texture2D.HalveNext = GameSettings.CurrentConfig.Graphics.HalfTextures && compress && width >= 256 && height >= 256 &&
                                   path?.Contains("Content/UI") != true;
                               tex = new Texture2D(_graphicsDevice, width, height, mipmap, format);""")
+          # Aim assist: single player only, locks the pointer on a visible hostile while AIM is on
+          aim = """using System;
+          using System.Collections.Generic;
+          using System.Linq;
+          using Microsoft.Xna.Framework;
+          using Microsoft.Xna.Framework.Graphics;
+          using Barotrauma.Items.Components;
+
+          namespace Barotrauma
+          {
+              static class AimAssist
+              {
+                  public static Character Target { get; private set; }
+
+                  private const float Flick = 0.08f, Drag = 0.05f; // finger travel, in screen heights
+                  private static bool freeAim, gestureUsed;
+                  private static Vector2 gesture;
+                  private static int gestureStart, lastMove, lastCheck, lastSeen;
+
+                  public static void Reset()
+                  {
+                      Target = null;
+                      freeAim = gestureUsed = false;
+                      gesture = Vector2.Zero;
+                  }
+
+                  private static bool Allowed(Character me)
+                  {
+                      return GameMain.IsSingleplayer && Screen.Selected == GameMain.GameScreen && !GameMain.Instance.Paused && !GUI.PauseMenuOpen &&
+                          me != null && !me.Removed && !me.IsIncapacitated && me.SelectedItem == null && CharacterHealth.OpenHealthWindow == null &&
+                          !CrewManager.IsCommandInterfaceOpen && me.HeldItems.Any(i => i.GetComponent<RangedWeapon>() != null);
+                  }
+
+                  private static Vector2 OnScreen(Character c) => GameMain.GameScreen.Cam.WorldToScreen(c.DrawPosition);
+
+                  private static bool Hostile(Character me, Character c)
+                  {
+                      if (c == me || c.Removed || !c.Enabled || c.IsDead || HumanAIController.IsFriendly(me, c)) { return false; }
+                      Vector2 p = OnScreen(c);
+                      return p.X >= 0 && p.Y >= 0 && p.X < GameMain.GraphicsWidth && p.Y < GameMain.GraphicsHeight;
+                  }
+
+                  // nearest first; with a flick direction, only targets that lie that way from the current one
+                  private static Character Pick(Character me, Vector2? direction)
+                  {
+                      IEnumerable<Character> found = Character.CharacterList.Where(c => c != Target && Hostile(me, c));
+                      if (direction is Vector2 d && Target != null)
+                      {
+                          Vector2 from = OnScreen(Target);
+                          found = found.Where(c => Vector2.Dot(Vector2.Normalize(OnScreen(c) - from), d) > 0.3f)
+                              .OrderBy(c => Vector2.Distance(OnScreen(c), from));
+                      }
+                      else
+                      {
+                          found = found.OrderBy(c => Vector2.DistanceSquared(c.WorldPosition, me.WorldPosition));
+                      }
+                      return found.FirstOrDefault(c => me.CanSeeTarget(c));
+                  }
+
+                  // called with the finger movement since the last sample; true when the pointer should be moved to screen
+                  public static bool Steer(bool aiming, float moveX, float moveY, out Vector2 screen)
+                  {
+                      screen = Vector2.Zero;
+                      Character me = Character.Controlled;
+                      if (!aiming || !Allowed(me)) { Reset(); return false; }
+                      int now = Environment.TickCount;
+
+                      if (moveX != 0 || moveY != 0)
+                      {
+                          if (now - lastMove > 150) { gesture = Vector2.Zero; gestureStart = now; gestureUsed = false; }
+                          lastMove = now;
+                          gesture += new Vector2(moveX, moveY);
+                          if (!gestureUsed && now - gestureStart < 250 && gesture.Length() > Flick)
+                          {
+                              // flick: jump to another target in that direction
+                              Character next = Pick(me, Vector2.Normalize(gesture));
+                              if (next != null) { Target = next; lastSeen = now; freeAim = false; }
+                              gestureUsed = true;
+                          }
+                          else if (!gestureUsed && now - gestureStart >= 250 && gesture.Length() > Drag)
+                          {
+                              // slow drag: the player wants to aim by hand until the next flick or AIM press
+                              freeAim = true;
+                              Target = null;
+                          }
+                      }
+                      if (freeAim) { return false; }
+
+                      if (now - lastCheck >= 150)
+                      {
+                          lastCheck = now;
+                          if (Target != null)
+                          {
+                              if (!Hostile(me, Target)) { Target = null; }
+                              else if (me.CanSeeTarget(Target)) { lastSeen = now; }
+                              else if (now - lastSeen > 600) { Target = null; }
+                          }
+                          if (Target == null)
+                          {
+                              Target = Pick(me, null);
+                              lastSeen = now;
+                          }
+                      }
+                      if (Target == null || Target.Removed || Target.IsDead) { Target = null; return false; }
+                      screen = OnScreen(Target);
+                      return true;
+                  }
+
+                  // red corner brackets around the target
+                  public static void DrawMarker(SpriteBatch spriteBatch, Camera cam)
+                  {
+                      if (Target == null || Target.Removed) { return; }
+                      Vector2 min = new Vector2(float.MaxValue), max = new Vector2(float.MinValue);
+                      foreach (Limb limb in Target.AnimController.Limbs)
+                      {
+                          if (limb == null || limb.IsSevered || limb.Hidden) { continue; }
+                          Vector2 p = cam.WorldToScreen(limb.WorldPosition);
+                          min = Vector2.Min(min, p);
+                          max = Vector2.Max(max, p);
+                      }
+                      if (min.X > max.X) { return; }
+                      float margin = 40 * cam.Zoom;
+                      min -= new Vector2(margin);
+                      max += new Vector2(margin);
+                      float length = Math.Max(10, Math.Min(max.X - min.X, max.Y - min.Y) * 0.25f);
+                      foreach (var (corner, sx, sy) in new[] { (min, 1, 1), (new Vector2(max.X, min.Y), -1, 1), (new Vector2(min.X, max.Y), 1, -1), (max, -1, -1) })
+                      {
+                          GUI.DrawLine(spriteBatch, corner, corner + new Vector2(sx * length, 0), Color.Red, width: 3);
+                          GUI.DrawLine(spriteBatch, corner, corner + new Vector2(0, sy * length), Color.Red, width: 3);
+                      }
+                  }
+              }
+          }
+          """
+          open('Barotrauma/BarotraumaClient/ClientSource/AimAssist.cs','w').write(aim)
+          client='Barotrauma/BarotraumaClient/ClientSource/'
+          tex(client+'Characters/Limb.cs','color *= Alpha;\n            blankColor *= Alpha;','color *= Alpha;\n            blankColor *= Alpha;\n            if (character == AimAssist.Target)\n            {\n                color = Color.Lerp(color, Color.Red * Alpha, 0.65f);\n                colorWithoutTint = Color.Lerp(colorWithoutTint, Color.Red, 0.65f);\n            }')
+          tex(client+'Characters/CharacterHUD.cs','public static void Draw(SpriteBatch spriteBatch, Character character, Camera cam)\n        {\n            if (GUI.DisableHUD) { return; }','public static void Draw(SpriteBatch spriteBatch, Character character, Camera cam)\n        {\n            if (GUI.DisableHUD) { return; }\n            AimAssist.DrawMarker(spriteBatch, cam);')
           END
           python3 patch.py
       - name: Write app files
